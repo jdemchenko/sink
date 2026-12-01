@@ -19,6 +19,8 @@ npm run build
 npm start
 ```
 
+На Cursor Apps / Vercel Vite отдаёт `dist` статикой; `/api/*` идёт в Express через `api/index.ts`, SPA deep links — через `vercel.json` rewrites на `index.html`.
+
 Опционально для реального виджета (нужен домен BotFather на HTTPS):
 
 ```bash

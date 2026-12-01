@@ -1,0 +1,52 @@
+.brand-mark-link {
+  display: inline-flex;
+  color: inherit;
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: var(--ink);
+}
+
+.brand-mark__glyph {
+  flex-shrink: 0;
+  color: var(--teal);
+}
+
+.brand-mark__word {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.brand-mark--hero .brand-mark__glyph {
+  width: clamp(2.75rem, 8vw, 3.75rem);
+  height: clamp(2.75rem, 8vw, 3.75rem);
+}
+
+.brand-mark--hero .brand-mark__word {
+  font-size: clamp(3rem, 12vw, 5.5rem);
+  font-weight: 800;
+}
+
+.brand-mark--nav .brand-mark__glyph {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.brand-mark--nav .brand-mark__word {
+  font-size: 1.35rem;
+  font-weight: 700;
+}
+
+.brand-mark--compact .brand-mark__glyph {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+
+.brand-mark--compact .brand-mark__word {
+  font-size: 1.05rem;
+}

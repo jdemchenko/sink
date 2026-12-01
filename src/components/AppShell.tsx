@@ -1,0 +1,63 @@
+import { Outlet, NavLink, useNavigate } from 'react-router-dom'
+import { BrandMark } from './BrandMark'
+import { MobileTabBar } from './MobileTabBar'
+import { PlayerChrome } from './PlayerChrome'
+import { useApp } from '../lib/AppContext'
+import './AppShell.css'
+import './ui.css'
+
+export function AppShell() {
+  const navigate = useNavigate()
+  const {
+    library,
+    player,
+    togglePlay,
+    toggleRepeat,
+    toggleVideo,
+    closeVideo,
+    skipNext,
+    skipPrev,
+  } = useApp()
+
+  const track = player.currentTrackId ? library.tracks[player.currentTrackId] ?? null : null
+
+  return (
+    <div className="app-shell">
+      <header className="app-topbar">
+        <BrandMark size="nav" to="/" />
+        <nav className="app-topbar__nav" aria-label="Разделы приложения">
+          <NavLink to="/app/import" className={({ isActive }) => `app-topbar__link ${isActive ? 'is-active' : ''}`}>
+            Импорт
+          </NavLink>
+          <NavLink to="/app/library" className={({ isActive }) => `app-topbar__link ${isActive ? 'is-active' : ''}`}>
+            Библиотека
+          </NavLink>
+          <NavLink to="/login" className={({ isActive }) => `app-topbar__link ${isActive ? 'is-active' : ''}`}>
+            Профиль
+          </NavLink>
+        </nav>
+      </header>
+
+      <main className="app-shell__main">
+        <Outlet />
+      </main>
+
+      <PlayerChrome
+        track={track}
+        isPlaying={player.isPlaying}
+        repeat={player.repeat}
+        positionSec={player.positionSec}
+        queueCount={player.queue.length}
+        videoOpen={player.videoOpen}
+        onTogglePlay={togglePlay}
+        onPrev={skipPrev}
+        onNext={skipNext}
+        onToggleRepeat={toggleRepeat}
+        onToggleVideo={toggleVideo}
+        onCloseVideo={closeVideo}
+        onOpenQueue={() => navigate('/app/queue')}
+      />
+      <MobileTabBar />
+    </div>
+  )
+}

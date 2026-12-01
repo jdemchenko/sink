@@ -1,0 +1,32 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { AppShell } from './components/AppShell'
+import { AppProvider } from './lib/AppContext'
+import { ImportPage } from './pages/ImportPage'
+import { LandingPage } from './pages/LandingPage'
+import { LibraryPage } from './pages/LibraryPage'
+import { LoginPage } from './pages/LoginPage'
+import { PlaylistPage } from './pages/PlaylistPage'
+import { PrivacyPage } from './pages/PrivacyPage'
+import { QueuePage } from './pages/QueuePage'
+
+export default function App() {
+  return (
+    <AppProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/privacy" element={<PrivacyPage />} />
+          <Route path="/app" element={<AppShell />}>
+            <Route index element={<Navigate to="import" replace />} />
+            <Route path="import" element={<ImportPage />} />
+            <Route path="library" element={<LibraryPage />} />
+            <Route path="library/:id" element={<PlaylistPage />} />
+            <Route path="queue" element={<QueuePage />} />
+          </Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </AppProvider>
+  )
+}

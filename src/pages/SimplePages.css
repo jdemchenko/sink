@@ -1,0 +1,33 @@
+.simple-page {
+  min-height: 100dvh;
+  display: grid;
+  align-content: start;
+  gap: var(--space-5);
+  padding: 1.25rem;
+  width: min(100%, 560px);
+  margin-inline: auto;
+}
+
+.simple-page__card {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-5) 0;
+}
+
+.simple-page__actions {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+}
+
+.simple-page__actions .btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.privacy-body {
+  display: grid;
+  gap: var(--space-3);
+  color: var(--text-secondary);
+  line-height: 1.55;
+}

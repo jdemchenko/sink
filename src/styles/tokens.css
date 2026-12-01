@@ -1,0 +1,57 @@
+:root {
+  /* Brand palette — ink + teal, atmospheric light */
+  --ink: #0b1c2c;
+  --ink-soft: #163247;
+  --ink-muted: #3d5a73;
+  --teal: #0d9488;
+  --teal-bright: #14b8a6;
+  --teal-soft: #5eead4;
+  --teal-glow: rgba(20, 184, 166, 0.28);
+  --sky-glow: rgba(56, 189, 248, 0.18);
+  --mint-glow: rgba(45, 212, 191, 0.22);
+
+  --surface: rgba(255, 255, 255, 0.72);
+  --surface-strong: #ffffff;
+  --surface-border: rgba(11, 28, 44, 0.08);
+  --surface-border-strong: rgba(11, 28, 44, 0.14);
+
+  --text: var(--ink);
+  --text-secondary: #3d5a73;
+  --text-muted: #6b8499;
+  --text-on-ink: #f4fbfa;
+  --text-on-teal: #042f2e;
+
+  --player-bg: #0b1c2c;
+  --player-height: 76px;
+  --tabbar-height: 64px;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 24px;
+  --radius-pill: 999px;
+
+  --shadow-soft: 0 18px 50px rgba(11, 28, 44, 0.08);
+  --shadow-glow: 0 0 0 1px rgba(20, 184, 166, 0.12), 0 12px 40px rgba(13, 148, 136, 0.12);
+
+  --font-display: "Unbounded", "Avenir Next", sans-serif;
+  --font-body: "Manrope", "Segoe UI", sans-serif;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4rem;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-fast: 180ms;
+  --dur-med: 420ms;
+  --dur-slow: 780ms;
+
+  --content-max: 720px;
+  --hero-max: 920px;
+}

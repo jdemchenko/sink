@@ -1,0 +1,44 @@
+.import-form {
+  display: grid;
+  gap: var(--space-4);
+  margin-bottom: var(--space-6);
+}
+
+.import-form__submit {
+  justify-self: start;
+  min-width: 11rem;
+}
+
+.import-form__hint {
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  background: rgba(20, 184, 166, 0.12);
+  color: var(--ink-soft);
+  font-size: 0.92rem;
+}
+
+.import-aside {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--surface-border);
+}
+
+.import-aside__title {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.import-aside__steps {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.55rem;
+  color: var(--text-secondary);
+}
+
+.import-aside__steps li::marker {
+  color: var(--teal);
+  font-weight: 700;
+}

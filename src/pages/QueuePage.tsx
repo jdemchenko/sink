@@ -1,0 +1,58 @@
+import { Link } from 'react-router-dom'
+import { EmptyState } from '../components/EmptyState'
+import { useApp } from '../lib/AppContext'
+import '../components/ui.css'
+
+export function QueuePage() {
+  const { library, player, playTrack } = useApp()
+  const tracks = player.queue.map((id) => library.tracks[id]).filter(Boolean)
+
+  return (
+    <div className="page">
+      <header className="page__header anim-rise">
+        <h1 className="page__title">Очередь</h1>
+        <p className="page__lead">Что играет дальше. На телефоне удобно открывать этот экран вместо огромной панели.</p>
+      </header>
+
+      {tracks.length === 0 ? (
+        <EmptyState
+          title="Очередь пуста"
+          text="Выбери плейлист в библиотеке и нажми «Слушать»."
+          actionLabel="Открыть библиотеку"
+          actionTo="/app/library"
+        />
+      ) : (
+        <ul className="list-plain anim-fade">
+          {tracks.map((track, index) => {
+            const isCurrent = track.id === player.currentTrackId
+            return (
+              <li key={`${track.id}-${index}`}>
+                <button
+                  type="button"
+                  className="track-row"
+                  onClick={() => playTrack(track, player.queue)}
+                  aria-current={isCurrent ? 'true' : undefined}
+                >
+                  <span className="track-row__thumb" aria-hidden="true" />
+                  <span className="track-row__meta">
+                    <span className="track-row__title">
+                      {isCurrent ? '▶ ' : ''}
+                      {track.title}
+                    </span>
+                    <span className="track-row__sub">{track.artist}</span>
+                  </span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
+      <p style={{ marginTop: '1.5rem' }}>
+        <Link className="btn btn--ghost" to="/app/library">
+          Назад к библиотеке
+        </Link>
+      </p>
+    </div>
+  )
+}

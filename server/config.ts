@@ -22,6 +22,8 @@ export function getAuthConfig(): AuthConfig {
   const botUsername =
     readEnv('TELEGRAM_BOT_USERNAME')?.replace(/^@/, '') || DEFAULT_BOT_USERNAME
   const configured = Boolean(botToken && botUsername)
+  // Prefer dedicated SESSION_SECRET in production. Fallback derives from bot
+  // token so sessions still work when only Telegram secrets are bound.
   const sessionSecret =
     readEnv('SESSION_SECRET') ||
     (botToken ? `sink-session:${botToken}` : 'sink-dev-session-secret-not-for-prod')

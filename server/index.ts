@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { getAuthConfig } from './config.ts'
 import { getImportJob, startImport } from './importService.ts'
 import { parseSourceUrl } from './parseUrl.ts'
+import { allowRequest, clientKey } from './rateLimit.ts'
 import {
   clearSessionCookie,
   createSessionToken,
@@ -28,12 +29,25 @@ const isProd = process.env.NODE_ENV === 'production'
 const PORT = Number(process.env.PORT || (isProd ? 3000 : 8787))
 
 const app = express()
-app.use(
-  cors({
-    origin: true,
-    credentials: true,
-  }),
-)
+// Behind Cursor / reverse proxies so secure cookies and client IP work.
+app.set('trust proxy', 1)
+
+if (isProd) {
+  // Same-origin SPA: no cross-origin API. Reflecting arbitrary Origin+credentials is unsafe.
+  app.use(
+    cors({
+      origin: false,
+      credentials: false,
+    }),
+  )
+} else {
+  app.use(
+    cors({
+      origin: true,
+      credentials: true,
+    }),
+  )
+}
 app.use(cookieParser())
 app.use(express.json({ limit: '2mb' }))
 
@@ -42,7 +56,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'sink',
-    phase: 'E',
+    phase: 'E-public',
     telegramConfigured: cfg.configured,
   })
 })
@@ -140,6 +154,11 @@ app.post('/api/library/merge', async (req, res) => {
 })
 
 app.post('/api/import/validate', (req, res) => {
+  const key = `validate:${clientKey(req)}`
+  if (!allowRequest(key, 60, 60_000)) {
+    res.status(429).json({ ok: false, error: 'Слишком много запросов. Подожди минуту.' })
+    return
+  }
   try {
     const parsed = parseSourceUrl(String(req.body?.url || ''))
     res.json({ ok: true, parsed })
@@ -149,6 +168,12 @@ app.post('/api/import/validate', (req, res) => {
 })
 
 app.post('/api/import/url', async (req, res) => {
+  const key = `import:${clientKey(req)}`
+  // Public import is intentional (guest OK) but must not be unbounded.
+  if (!allowRequest(key, 12, 60_000)) {
+    res.status(429).json({ ok: false, error: 'Слишком много импортов. Подожди минуту и попробуй снова.' })
+    return
+  }
   try {
     const url = String(req.body?.url || '')
     const playlistName = req.body?.playlistName ? String(req.body.playlistName) : undefined
@@ -164,7 +189,18 @@ app.post('/api/import/url', async (req, res) => {
 })
 
 app.get('/api/import/jobs/:id', (req, res) => {
-  const job = getImportJob(req.params.id)
+  const key = `job:${clientKey(req)}`
+  if (!allowRequest(key, 120, 60_000)) {
+    res.status(429).json({ ok: false, error: 'Слишком много запросов. Подожди минуту.' })
+    return
+  }
+  const id = String(req.params.id || '')
+  // Reject obviously guessable / short ids before Map lookup.
+  if (!/^job-[a-z0-9]+-[a-f0-9]{16,}$/i.test(id)) {
+    res.status(404).json({ ok: false, error: 'Задача не найдена' })
+    return
+  }
+  const job = getImportJob(id)
   if (!job) {
     res.status(404).json({ ok: false, error: 'Задача не найдена' })
     return

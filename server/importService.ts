@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { createJob, getJob, updateJob } from './jobs.ts'
 import { matchTrackToYoutube } from './match.ts'
 import { parseSourceUrl } from './parseUrl.ts'
@@ -7,13 +8,15 @@ import { fetchYandexTrack } from './yandex.ts'
 import { fetchYoutubePlaylist } from './youtube.ts'
 
 const BATCH = 10
+/** Hard cap so one public import cannot exhaust match/search budget. */
+const MAX_TRACKS = 200
 
 function jobId() {
-  return `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  return `job-${Date.now().toString(36)}-${randomBytes(12).toString('hex')}`
 }
 
 function playlistId() {
-  return `pl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  return `pl-${Date.now().toString(36)}-${randomBytes(6).toString('hex')}`
 }
 
 async function loadSourceTracks(url: string): Promise<{
@@ -68,17 +71,19 @@ async function runImport(id: string, url: string, playlistName: string) {
     const source = await loadSourceTracks(url)
     const title = playlistName || source.title || 'Импорт'
     const plId = playlistId()
+    const truncated = source.tracks.length > MAX_TRACKS
+    const tracks = truncated ? source.tracks.slice(0, MAX_TRACKS) : source.tracks
 
     updateJob(id, {
       platform: source.platform,
       playlistName: title,
       playlistId: plId,
-      total: source.tracks.length,
-      message: `Найдено треков: ${source.tracks.length}. Ищем на YouTube…`,
+      total: tracks.length,
+      message: truncated
+        ? `Найдено ${source.tracks.length} треков — берём первые ${MAX_TRACKS}. Ищем на YouTube…`
+        : `Найдено треков: ${tracks.length}. Ищем на YouTube…`,
       sourceUrl: source.sourceUrl,
     })
-
-    const tracks = source.tracks
     for (let i = 0; i < tracks.length; i += BATCH) {
       const batch = tracks.slice(i, i + BATCH)
       const matchedBatch = []

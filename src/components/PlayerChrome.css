@@ -21,6 +21,14 @@
   font-size: 0.8rem;
 }
 
+.player-chrome__error-actions {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  justify-content: flex-end;
+}
+
 .player-chrome__error-btn {
   flex-shrink: 0;
   min-height: 44px;

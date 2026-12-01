@@ -54,6 +54,8 @@ export function PlaylistPage() {
   const embedUnavailable = tracks.filter((t) => t.matchStatus === 'embed_unavailable')
   const unmatched = tracks.filter((t) => t.matchStatus === 'unmatched' || (!t.youtubeId && t.matchStatus !== 'embed_unavailable'))
   const playableQueue = matched.map((t) => t.id)
+  const canPlayInApp = (t: (typeof tracks)[number]) =>
+    Boolean(t.youtubeId) && t.matchStatus === 'matched'
   const statsParts = [
     `На YouTube: ${matched.length}`,
     embedUnavailable.length ? `видео недоступно: ${embedUnavailable.length}` : null,
@@ -133,9 +135,9 @@ export function PlaylistPage() {
                   type="button"
                   className="track-row"
                   onClick={() => {
-                    if (track.youtubeId) playTrack(track, playableQueue)
+                    if (canPlayInApp(track)) playTrack(track, playableQueue)
                   }}
-                  disabled={!track.youtubeId}
+                  disabled={!canPlayInApp(track)}
                 >
                   <span className="track-row__thumb" aria-hidden="true" />
                   <span className="track-row__meta">
@@ -152,6 +154,18 @@ export function PlaylistPage() {
                     {formatDuration(track.durationSec)}
                   </span>
                 </button>
+                {track.youtubeId && track.matchStatus === 'embed_unavailable' && (
+                  <a
+                    className="btn btn--ghost track-row__remove"
+                    href={`https://www.youtube.com/watch?v=${track.youtubeId}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label="Открыть на YouTube"
+                    title="Открыть на YouTube"
+                  >
+                    YT
+                  </a>
+                )}
                 <button
                   type="button"
                   className="btn btn--ghost track-row__remove"

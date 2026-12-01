@@ -76,9 +76,21 @@ export function PlayerChrome({
         {embedError && (
           <div className="player-chrome__error" role="status">
             <span>{embedError}</span>
-            <button type="button" className="player-chrome__error-btn" onClick={onClearError}>
-              Понятно
-            </button>
+            <span className="player-chrome__error-actions">
+              {track?.youtubeId && (
+                <a
+                  className="player-chrome__error-btn"
+                  href={`https://www.youtube.com/watch?v=${track.youtubeId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Открыть на YouTube
+                </a>
+              )}
+              <button type="button" className="player-chrome__error-btn" onClick={onClearError}>
+                Понятно
+              </button>
+            </span>
           </div>
         )}
 

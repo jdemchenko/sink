@@ -8,6 +8,8 @@ declare global {
   }
 }
 
+const BOT_WALL_MS = 9000
+
 let apiLoading: Promise<void> | null = null
 
 function loadYoutubeApi(): Promise<void> {
@@ -37,6 +39,8 @@ export function YoutubePlayer() {
   const playerRef = useRef<any>(null)
   const videoIdRef = useRef<string | null>(null)
   const failureTimer = useRef<number | null>(null)
+  const botWallTimer = useRef<number | null>(null)
+  const sawPlayingRef = useRef(false)
   const wantPlayRef = useRef(false)
   const resumeAttemptsRef = useRef(0)
   const skipNextRef = useRef(skipNext)
@@ -44,6 +48,7 @@ export function YoutubePlayer() {
   const reportEmbedErrorRef = useRef(reportEmbedError)
   const track = player.currentTrackId ? library.tracks[player.currentTrackId] : null
   const youtubeId = track?.youtubeId
+  const embedBlocked = track?.matchStatus === 'embed_unavailable' || track?.matchStatus === 'unmatched'
 
   wantPlayRef.current = player.isPlaying
   skipNextRef.current = skipNext
@@ -53,8 +58,28 @@ export function YoutubePlayer() {
   useEffect(() => {
     let cancelled = false
 
+    function clearBotWallTimer() {
+      if (botWallTimer.current) {
+        window.clearTimeout(botWallTimer.current)
+        botWallTimer.current = null
+      }
+    }
+
+    function armBotWallWatch() {
+      clearBotWallTimer()
+      sawPlayingRef.current = false
+      // YouTube's "confirm you are not a bot" interstitial often never fires onError —
+      // the iframe just sits paused. Treat "wanted play but never PLAYING" as a soft fail.
+      botWallTimer.current = window.setTimeout(() => {
+        if (cancelled || sawPlayingRef.current || !wantPlayRef.current) return
+        reportEmbedErrorRef.current(
+          'YouTube просит войти в аккаунт (проверка «не бот»). Это ограничение YouTube — открой ролик на YouTube или войди в Google в этом браузере',
+        )
+      }, BOT_WALL_MS)
+    }
+
     async function ensurePlayer() {
-      if (!hostRef.current) return
+      if (!hostRef.current || embedBlocked) return
       await loadYoutubeApi()
       if (cancelled) return
 
@@ -62,8 +87,9 @@ export function YoutubePlayer() {
         playerRef.current = new window.YT.Player(hostRef.current, {
           width: '100%',
           height: '100%',
+          host: 'https://www.youtube-nocookie.com',
           playerVars: {
-            autoplay: 1,
+            autoplay: 0,
             controls: 1,
             rel: 0,
             modestbranding: 1,
@@ -79,17 +105,25 @@ export function YoutubePlayer() {
               const playing = YT?.PLAYING ?? 1
               const paused = YT?.PAUSED ?? 2
               const ended = YT?.ENDED ?? 0
+              const buffering = YT?.BUFFERING ?? 3
 
               if (e.data === playing) {
+                sawPlayingRef.current = true
                 resumeAttemptsRef.current = 0
+                clearBotWallTimer()
                 setPlayingRef.current(true)
+                return
+              }
+
+              if (e.data === buffering) {
+                // Still loading — keep waiting for PLAYING / bot-wall timeout.
                 return
               }
 
               if (e.data === paused) {
                 // loadVideoById often emits a transient PAUSED — don't drop isPlaying
                 // or the next track sits idle until the user hits play again.
-                if (wantPlayRef.current && resumeAttemptsRef.current < 4) {
+                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 2) {
                   resumeAttemptsRef.current += 1
                   try {
                     playerRef.current?.playVideo()
@@ -98,15 +132,21 @@ export function YoutubePlayer() {
                   }
                   return
                 }
+                if (wantPlayRef.current && !sawPlayingRef.current) {
+                  // Likely bot-wall / consent interstitial — don't spin playVideo forever.
+                  return
+                }
                 setPlayingRef.current(false)
                 return
               }
 
               if (e.data === ended) {
+                clearBotWallTimer()
                 skipNextRef.current()
               }
             },
             onError: () => {
+              clearBotWallTimer()
               handleEmbedFail()
             },
           },
@@ -118,24 +158,33 @@ export function YoutubePlayer() {
 
     function syncPlayback() {
       const p = playerRef.current
-      if (!p || !youtubeId) return
+      if (!p || !youtubeId || embedBlocked) return
       if (videoIdRef.current !== youtubeId) {
         videoIdRef.current = youtubeId
         resumeAttemptsRef.current = 0
+        sawPlayingRef.current = false
         try {
-          // loadVideoById both cues and starts playback (unlike cueVideoById).
-          p.loadVideoById(youtubeId)
+          if (player.isPlaying) {
+            p.loadVideoById(youtubeId)
+            armBotWallWatch()
+          } else {
+            p.cueVideoById(youtubeId)
+            clearBotWallTimer()
+          }
         } catch {
           /* ignore */
         }
+        return
       }
       if (player.isPlaying) {
         try {
           p.playVideo()
+          if (!sawPlayingRef.current) armBotWallWatch()
         } catch {
           /* ignore */
         }
       } else {
+        clearBotWallTimer()
         try {
           p.pauseVideo()
         } catch {
@@ -145,7 +194,6 @@ export function YoutubePlayer() {
     }
 
     function handleEmbedFail() {
-      // Backoff before advancing: 400ms * 2^failures (approx)
       const failures = player.skipFailures
       const delay = Math.min(4000, 400 * 2 ** Math.min(failures, 3))
       if (failureTimer.current) window.clearTimeout(failureTimer.current)
@@ -154,15 +202,16 @@ export function YoutubePlayer() {
       }, delay)
     }
 
-    if (youtubeId) {
+    if (youtubeId && !embedBlocked) {
       void ensurePlayer()
     }
 
     return () => {
       cancelled = true
       if (failureTimer.current) window.clearTimeout(failureTimer.current)
+      clearBotWallTimer()
     }
-  }, [youtubeId, player.isPlaying, player.skipFailures])
+  }, [youtubeId, player.isPlaying, player.skipFailures, embedBlocked])
 
   // Position poll
   useEffect(() => {

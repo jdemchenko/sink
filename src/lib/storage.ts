@@ -19,6 +19,27 @@ export const defaultPlayer = (): PlayerState => ({
   skipFailures: 0,
 })
 
+/** Refresh built-in demo rows so old livestream IDs / bot-wall marks don't stick. */
+function repairDemoTracks(state: LibraryState): LibraryState {
+  const demo = seedDemoLibrary()
+  let changed = false
+  const tracks = { ...state.tracks }
+  for (const id of Object.keys(demo.tracks)) {
+    const fresh = demo.tracks[id]
+    const cur = tracks[id]
+    if (!fresh || !cur || cur.platform !== 'demo') continue
+    if (
+      cur.youtubeId !== fresh.youtubeId ||
+      cur.matchStatus !== fresh.matchStatus ||
+      cur.matchNote !== fresh.matchNote
+    ) {
+      tracks[id] = { ...cur, ...fresh }
+      changed = true
+    }
+  }
+  return changed ? { ...state, tracks } : state
+}
+
 export function loadLibrary(): LibraryState {
   try {
     const raw = localStorage.getItem(LIBRARY_KEY)
@@ -27,7 +48,7 @@ export function loadLibrary(): LibraryState {
     if (!parsed || !Array.isArray(parsed.playlists) || typeof parsed.tracks !== 'object') {
       return emptyLibrary()
     }
-    return parsed
+    return repairDemoTracks(parsed)
   } catch {
     return emptyLibrary()
   }
@@ -77,7 +98,8 @@ export function seedDemoLibrary(): LibraryState {
       title: 'Утренний свет',
       artist: 'Демо-артист',
       durationSec: 214,
-      youtubeId: '5qap5aO4i9A',
+      // Stable short sample from YouTube IFrame API docs — livestreams often trip bot checks.
+      youtubeId: 'M7lc1UVf-VE',
       matchPercent: 100,
       matchStatus: 'matched' as const,
       matchNote: 'Пример',
@@ -88,7 +110,7 @@ export function seedDemoLibrary(): LibraryState {
       title: 'Тихая комната',
       artist: 'Демо-артист',
       durationSec: 186,
-      youtubeId: 'DWcJFNfaw9c',
+      youtubeId: 'aqz-KE-bpKQ',
       matchPercent: 100,
       matchStatus: 'matched' as const,
       matchNote: 'Пример',

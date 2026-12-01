@@ -303,18 +303,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const playTrack = useCallback((track: Track, queue: string[] = []) => {
+    const embedOk =
+      Boolean(track.youtubeId) &&
+      track.matchStatus !== 'unmatched' &&
+      track.matchStatus !== 'embed_unavailable'
     setPlayer((prev) => ({
       ...prev,
       currentTrackId: track.id,
       queue: queue.length ? queue : [track.id],
-      isPlaying: Boolean(track.youtubeId),
+      isPlaying: embedOk,
       positionSec: 0,
-      videoOpen: Boolean(track.youtubeId),
+      videoOpen: embedOk,
       embedError:
         track.matchStatus === 'unmatched'
           ? 'Для этого трека нет видео на YouTube'
           : track.matchStatus === 'embed_unavailable'
-            ? 'Видео недоступно'
+            ? 'YouTube заблокировал встроенный плеер. Открой ролик на YouTube или войди в Google в этом браузере'
             : null,
       skipFailures: 0,
     }))

@@ -27,7 +27,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const rootDir = path.resolve(__dirname, '..')
 export const isProd = process.env.NODE_ENV === 'production'
 
-export function createApp() {
+export type CreateAppOptions = {
+  /** When false, skip Express static/SPA fallback (Netlify serves `dist` itself). */
+  serveStatic?: boolean
+}
+
+export function createApp(options: CreateAppOptions = {}) {
   const app = express()
   // Behind Cursor / reverse proxies so secure cookies and client IP work.
   app.set('trust proxy', 1)
@@ -253,7 +258,10 @@ export function createApp() {
     }
   })
 
-  if (isProd) {
+  const serveStatic = options.serveStatic !== false
+  // Netlify Functions only handle /api/*; CDN publishes `dist` + SPA redirects.
+  const onNetlify = Boolean(process.env.NETLIFY || process.env.NETLIFY_DEV)
+  if (isProd && serveStatic && !onNetlify) {
     const distDir = path.join(rootDir, 'dist')
     app.use(express.static(distDir, { index: false, maxAge: '1h' }))
     app.get(/^(?!\/api(?:\/|$)).*/, (_req, res) => {

@@ -1,6 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { sql } from './db.ts'
 
 export type StoredUser = {
   telegramId: number
@@ -43,36 +41,59 @@ export type StoredLibrary = {
   updatedAt: string
 }
 
-type DbShape = {
-  users: Record<string, StoredUser>
-  libraries: Record<string, StoredLibrary>
+type UserRow = {
+  telegram_id: string | number
+  first_name: string
+  last_name: string | null
+  username: string | null
+  photo_url: string | null
+  created_at: string | Date
+  updated_at: string | Date
 }
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const DATA_DIR = path.join(__dirname, 'data')
-const DB_PATH = path.join(DATA_DIR, 'db.json')
+type LibraryRow = {
+  telegram_id: string | number
+  playlists: StoredPlaylist[] | string
+  tracks: Record<string, StoredTrack> | string
+  updated_at: string | Date
+}
 
-const emptyDb = (): DbShape => ({ users: {}, libraries: {} })
+function asIso(value: string | Date): string {
+  return value instanceof Date ? value.toISOString() : String(value)
+}
 
-async function ensureDb(): Promise<DbShape> {
-  await mkdir(DATA_DIR, { recursive: true })
-  try {
-    const raw = await readFile(DB_PATH, 'utf8')
-    const parsed = JSON.parse(raw) as DbShape
-    return {
-      users: parsed.users || {},
-      libraries: parsed.libraries || {},
+function parseJson<T>(value: T | string, fallback: T): T {
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value) as T
+    } catch {
+      return fallback
     }
-  } catch {
-    const db = emptyDb()
-    await writeFile(DB_PATH, JSON.stringify(db, null, 2), 'utf8')
-    return db
+  }
+  return (value ?? fallback) as T
+}
+
+function mapUser(row: UserRow): StoredUser {
+  return {
+    telegramId: Number(row.telegram_id),
+    firstName: row.first_name,
+    lastName: row.last_name || undefined,
+    username: row.username || undefined,
+    photoUrl: row.photo_url || undefined,
+    createdAt: asIso(row.created_at),
+    updatedAt: asIso(row.updated_at),
   }
 }
 
-async function saveDb(db: DbShape) {
-  await mkdir(DATA_DIR, { recursive: true })
-  await writeFile(DB_PATH, JSON.stringify(db, null, 2), 'utf8')
+function mapLibrary(row: LibraryRow | undefined): StoredLibrary {
+  if (!row) {
+    return { playlists: [], tracks: {}, updatedAt: new Date().toISOString() }
+  }
+  return {
+    playlists: parseJson(row.playlists, []),
+    tracks: parseJson(row.tracks, {}),
+    updatedAt: asIso(row.updated_at),
+  }
 }
 
 export async function upsertUser(input: {
@@ -82,52 +103,65 @@ export async function upsertUser(input: {
   username?: string
   photoUrl?: string
 }): Promise<StoredUser> {
-  const db = await ensureDb()
-  const key = String(input.telegramId)
-  const now = new Date().toISOString()
-  const prev = db.users[key]
-  const user: StoredUser = {
-    telegramId: input.telegramId,
-    firstName: input.firstName,
-    lastName: input.lastName,
-    username: input.username,
-    photoUrl: input.photoUrl,
-    createdAt: prev?.createdAt || now,
-    updatedAt: now,
-  }
-  db.users[key] = user
-  if (!db.libraries[key]) {
-    db.libraries[key] = { playlists: [], tracks: {}, updatedAt: now }
-  }
-  await saveDb(db)
-  return user
+  const rows = await sql<UserRow>(
+    `insert into users (telegram_id, first_name, last_name, username, photo_url, created_at, updated_at)
+     values ($1, $2, $3, $4, $5, now(), now())
+     on conflict (telegram_id) do update set
+       first_name = excluded.first_name,
+       last_name = excluded.last_name,
+       username = excluded.username,
+       photo_url = excluded.photo_url,
+       updated_at = now()
+     returning telegram_id, first_name, last_name, username, photo_url, created_at, updated_at`,
+    [
+      input.telegramId,
+      input.firstName,
+      input.lastName ?? null,
+      input.username ?? null,
+      input.photoUrl ?? null,
+    ],
+  )
+  await sql(
+    `insert into libraries (telegram_id, playlists, tracks, updated_at)
+     values ($1, '[]'::jsonb, '{}'::jsonb, now())
+     on conflict (telegram_id) do nothing`,
+    [input.telegramId],
+  )
+  return mapUser(rows[0])
 }
 
 export async function getUser(telegramId: number): Promise<StoredUser | null> {
-  const db = await ensureDb()
-  return db.users[String(telegramId)] || null
+  const rows = await sql<UserRow>(
+    `select telegram_id, first_name, last_name, username, photo_url, created_at, updated_at
+     from users where telegram_id = $1`,
+    [telegramId],
+  )
+  return rows[0] ? mapUser(rows[0]) : null
 }
 
 export async function getLibrary(telegramId: number): Promise<StoredLibrary> {
-  const db = await ensureDb()
-  const key = String(telegramId)
-  return db.libraries[key] || { playlists: [], tracks: {}, updatedAt: new Date().toISOString() }
+  const rows = await sql<LibraryRow>(
+    `select telegram_id, playlists, tracks, updated_at from libraries where telegram_id = $1`,
+    [telegramId],
+  )
+  return mapLibrary(rows[0])
 }
 
-export async function saveLibrary(telegramId: number, library: {
-  playlists: StoredPlaylist[]
-  tracks: Record<string, StoredTrack>
-}): Promise<StoredLibrary> {
-  const db = await ensureDb()
-  const key = String(telegramId)
-  const stored: StoredLibrary = {
-    playlists: library.playlists || [],
-    tracks: library.tracks || {},
-    updatedAt: new Date().toISOString(),
-  }
-  db.libraries[key] = stored
-  await saveDb(db)
-  return stored
+export async function saveLibrary(
+  telegramId: number,
+  library: { playlists: StoredPlaylist[]; tracks: Record<string, StoredTrack> },
+): Promise<StoredLibrary> {
+  const rows = await sql<LibraryRow>(
+    `insert into libraries (telegram_id, playlists, tracks, updated_at)
+     values ($1, $2::jsonb, $3::jsonb, now())
+     on conflict (telegram_id) do update set
+       playlists = excluded.playlists,
+       tracks = excluded.tracks,
+       updated_at = now()
+     returning telegram_id, playlists, tracks, updated_at`,
+    [telegramId, JSON.stringify(library.playlists || []), JSON.stringify(library.tracks || {})],
+  )
+  return mapLibrary(rows[0])
 }
 
 /** Merge guest library into server library (union by playlist/track id). */
@@ -168,6 +202,9 @@ export function publicUser(user: StoredUser) {
     lastName: user.lastName,
     username: user.username,
     photoUrl: user.photoUrl,
-    displayName: [user.firstName, user.lastName].filter(Boolean).join(' ') || user.username || `id${user.telegramId}`,
+    displayName:
+      [user.firstName, user.lastName].filter(Boolean).join(' ') ||
+      user.username ||
+      `id${user.telegramId}`,
   }
 }

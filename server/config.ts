@@ -14,9 +14,13 @@ function readEnv(name: string): string | null {
   return String(v).trim()
 }
 
+/** Public Login Widget username (not a secret). Overridable via TELEGRAM_BOT_USERNAME. */
+const DEFAULT_BOT_USERNAME = 'SinkMusicTgBot'
+
 export function getAuthConfig(): AuthConfig {
   const botToken = readEnv('TELEGRAM_BOT_TOKEN')
-  const botUsername = readEnv('TELEGRAM_BOT_USERNAME')?.replace(/^@/, '') || null
+  const botUsername =
+    readEnv('TELEGRAM_BOT_USERNAME')?.replace(/^@/, '') || DEFAULT_BOT_USERNAME
   const configured = Boolean(botToken && botUsername)
   const sessionSecret =
     readEnv('SESSION_SECRET') ||

@@ -12,7 +12,6 @@ export function LoginPage() {
     ready,
     configured,
     botUsername,
-    configMessage,
     user,
     mergeOffer,
     authError,
@@ -83,16 +82,6 @@ export function LoginPage() {
             Без входа всё остаётся только в этом браузере.
           </p>
 
-          {!configured && (
-            <div className="auth-banner" role="status">
-              <strong>Telegram не настроен</strong>
-              <p>
-                {configMessage ||
-                  'На сервере нет TELEGRAM_BOT_TOKEN / TELEGRAM_BOT_USERNAME. Виджет входа появится после привязки секретов.'}
-              </p>
-            </div>
-          )}
-
           <div className="simple-page__actions">
             {configured && botUsername ? (
               <TelegramLoginButton
@@ -103,11 +92,7 @@ export function LoginPage() {
                   })
                 }}
               />
-            ) : (
-              <button type="button" className="btn btn--ink" disabled>
-                Войти через Telegram
-              </button>
-            )}
+            ) : null}
 
             {authError && (
               <p className="import-form__error" role="alert">
@@ -116,7 +101,7 @@ export function LoginPage() {
             )}
 
             <Link className="btn btn--primary" to="/app/import">
-              Продолжить без входа
+              {configured ? 'Продолжить без входа' : 'Открыть импорт'}
             </Link>
             <Link className="btn btn--ghost" to="/privacy">
               Политика конфиденциальности

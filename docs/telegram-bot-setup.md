@@ -7,10 +7,10 @@
 | Имя | Назначение |
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | Токен бота от BotFather |
-| `TELEGRAM_BOT_USERNAME` | Username бота без `@` (для Login Widget) |
+| `TELEGRAM_BOT_USERNAME` | Username бота без `@` (для Login Widget). По умолчанию в коде: `SinkMusicTgBot` |
 | `SESSION_SECRET` | Опционально: секрет подписи cookie. Если нет — берётся производная от токена бота |
 
-Без токена и username API отвечает `configured: false`, UI показывает баннер «Telegram не настроен», сборка и гостевой режим работают.
+Без токена и username API отвечает `configured: false`. UI **не** показывает баннер про отсутствие секретов — тихий гостевой режим (импорт и библиотека в браузере). Виджет Login появляется только когда секреты реально доступны runtime.
 
 ## Шаги для Ивана (BotFather)
 
@@ -18,9 +18,9 @@
 2. `/newbot` — создай бота продукта (отдельно от ops `@botmyspace_bot`).
 3. Сохрани токен → это `TELEGRAM_BOT_TOKEN`.
 4. Username бота → `TELEGRAM_BOT_USERNAME`.
-5. `/setdomain` у BotFather для этого бота — укажи **публичный HTTPS-домен** Синка (появится после Phase E / `publish-app`).
+5. `/setdomain` у BotFather для этого бота — укажи **публичный HTTPS-домен** Синка (после `publish-app`).
 6. На домене должна открываться страница `/privacy` (уже есть в приложении).
-7. В Cursor: Secrets → добавь `TELEGRAM_BOT_TOKEN` и `TELEGRAM_BOT_USERNAME` → при publish вызови `bind-app-secrets` для этих имён.
+7. В Cursor: Secrets → добавь `TELEGRAM_BOT_TOKEN` и `TELEGRAM_BOT_USERNAME` (и опционально `SESSION_SECRET`) → агент вызовет `bind-app-secrets`.
 
 ## Локальная проверка
 

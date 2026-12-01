@@ -24,7 +24,7 @@ export function verifyTelegramLogin(raw: Record<string, unknown>): {
 } {
   const cfg = getAuthConfig()
   if (!cfg.configured || !cfg.botToken) {
-    return { ok: false, error: 'Telegram не настроен на сервере.' }
+    return { ok: false, error: 'Вход через Telegram сейчас недоступен. Можно продолжить без входа.' }
   }
 
   const hash = typeof raw.hash === 'string' ? raw.hash : ''

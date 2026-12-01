@@ -12,6 +12,13 @@ npm run dev
 
 UI: `http://127.0.0.1:5173` · API: `http://127.0.0.1:8787` (прокси `/api`).
 
+Прод-режим одной командой (статика + API, порт `PORT` или 3000):
+
+```bash
+npm run build
+npm start
+```
+
 Опционально для реального виджета (нужен домен BotFather на HTTPS):
 
 ```bash
@@ -22,13 +29,18 @@ npm run dev
 
 Секреты не коммить. На publish — Cursor Secrets / `bind-app-secrets`. См. `docs/telegram-bot-setup.md`.
 
+## База данных
+
+`cursor-app.json` запрашивает Postgres у Cursor Apps. Локально без `DATABASE_URL` используется in-memory PGlite. Миграции: `migrations/*.sql`, применяются в `npm run build` через `scripts/migrate.mjs`.
+
 ## Скрипты
 
 | Команда | Назначение |
 |---|---|
 | `npm run dev` | API + UI |
-| `npm run build` | Сборка UI |
-| `npm run preview` | Превью UI |
+| `npm run build` | Сборка UI + migrate |
+| `npm start` | Прод: Express раздаёт `dist` + `/api` |
+| `npm run preview` | Только статика Vite (без API) |
 
 ## Маршруты UI
 

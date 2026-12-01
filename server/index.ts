@@ -1,6 +1,8 @@
 import cookieParser from 'cookie-parser'
 import cors from 'cors'
 import express from 'express'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { getAuthConfig } from './config.ts'
 import { getImportJob, startImport } from './importService.ts'
 import { parseSourceUrl } from './parseUrl.ts'
@@ -20,7 +22,10 @@ import {
   upsertUser,
 } from './userStore.ts'
 
-const PORT = Number(process.env.PORT || 8787)
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const rootDir = path.resolve(__dirname, '..')
+const isProd = process.env.NODE_ENV === 'production'
+const PORT = Number(process.env.PORT || (isProd ? 3000 : 8787))
 
 const app = express()
 app.use(
@@ -37,7 +42,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'sink',
-    phase: 'D',
+    phase: 'E',
     telegramConfigured: cfg.configured,
   })
 })
@@ -48,9 +53,7 @@ app.get('/api/auth/config', (_req, res) => {
     ok: true,
     configured: cfg.configured,
     botUsername: cfg.botUsername,
-    message: cfg.configured
-      ? null
-      : 'Telegram не настроен. Задай TELEGRAM_BOT_TOKEN и TELEGRAM_BOT_USERNAME.',
+    message: null,
   })
 })
 
@@ -169,7 +172,18 @@ app.get('/api/import/jobs/:id', (req, res) => {
   res.json({ ok: true, job })
 })
 
-app.listen(PORT, '127.0.0.1', () => {
+if (isProd) {
+  const distDir = path.join(rootDir, 'dist')
+  app.use(express.static(distDir, { index: false, maxAge: '1h' }))
+  app.get(/^(?!\/api(?:\/|$)).*/, (_req, res) => {
+    res.sendFile(path.join(distDir, 'index.html'))
+  })
+}
+
+const host = isProd ? '0.0.0.0' : '127.0.0.1'
+app.listen(PORT, host, () => {
   const cfg = getAuthConfig()
-  console.log(`[sink-api] http://127.0.0.1:${PORT} telegram=${cfg.configured ? `@${cfg.botUsername}` : 'off'}`)
+  console.log(
+    `[sink] http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${PORT} mode=${isProd ? 'prod' : 'api'} telegram=${cfg.configured ? 'on' : 'guest'}`,
+  )
 })

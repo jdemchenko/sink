@@ -20,6 +20,9 @@ function sign(data: string, secret: string) {
 
 export function createSessionToken(telegramId: number): string {
   const cfg = getAuthConfig()
+  if (!cfg.sessionReady || !cfg.sessionSecret) {
+    throw new Error('SESSION_SECRET не настроен.')
+  }
   const payload: SessionPayload = {
     telegramId,
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC,
@@ -32,6 +35,7 @@ export function createSessionToken(telegramId: number): string {
 export function parseSessionToken(token: string | undefined): SessionPayload | null {
   if (!token || !token.includes('.')) return null
   const cfg = getAuthConfig()
+  if (!cfg.sessionReady || !cfg.sessionSecret) return null
   const [body, sig] = token.split('.')
   if (!body || !sig) return null
   const expected = sign(body, cfg.sessionSecret)

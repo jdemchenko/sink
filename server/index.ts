@@ -58,6 +58,7 @@ app.get('/api/health', (_req, res) => {
     service: 'sink',
     phase: 'E-public',
     telegramConfigured: cfg.configured,
+    sessionReady: cfg.sessionReady,
   })
 })
 
@@ -87,6 +88,14 @@ app.get('/api/auth/me', async (req, res) => {
 })
 
 app.post('/api/auth/telegram', async (req, res) => {
+  const cfg = getAuthConfig()
+  if (!cfg.sessionReady) {
+    res.status(503).json({
+      ok: false,
+      error: 'Вход временно недоступен: на сервере не задан SESSION_SECRET.',
+    })
+    return
+  }
   const verified = verifyTelegramLogin((req.body || {}) as Record<string, unknown>)
   if (!verified.ok) {
     res.status(401).json({ ok: false, error: verified.error })

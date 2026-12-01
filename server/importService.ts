@@ -38,6 +38,11 @@ async function loadSourceTracks(url: string): Promise<{
   return { platform: 'youtube', title: data.title, tracks: data.tracks, sourceUrl: parsed.url }
 }
 
+/**
+ * Run import to completion before returning.
+ * Required on serverless hosts: fire-and-forget work is killed after the response,
+ * and in-memory Maps do not survive across invocations.
+ */
 export async function startImport(input: {
   url: string
   playlistName?: string
@@ -48,7 +53,7 @@ export async function startImport(input: {
 
   const createdAt = new Date().toISOString()
   const id = jobId()
-  const job = createJob({
+  await createJob({
     id,
     status: 'queued',
     platform: 'spotify',
@@ -59,22 +64,24 @@ export async function startImport(input: {
     total: 0,
   })
 
-  // Fire and forget
-  void runImport(id, url, input.playlistName?.trim() || '')
-
-  return job
+  await runImport(id, url, input.playlistName?.trim() || '')
+  const done = await getJob(id)
+  if (!done) {
+    throw new Error('Импорт не сохранился. Попробуй ещё раз.')
+  }
+  return done
 }
 
 async function runImport(id: string, url: string, playlistName: string) {
   try {
-    updateJob(id, { status: 'running', message: 'Загружаем треки…' })
+    await updateJob(id, { status: 'running', message: 'Загружаем треки…' })
     const source = await loadSourceTracks(url)
     const title = playlistName || source.title || 'Импорт'
     const plId = playlistId()
     const truncated = source.tracks.length > MAX_TRACKS
     const tracks = truncated ? source.tracks.slice(0, MAX_TRACKS) : source.tracks
 
-    updateJob(id, {
+    await updateJob(id, {
       platform: source.platform,
       playlistName: title,
       playlistId: plId,
@@ -84,6 +91,7 @@ async function runImport(id: string, url: string, playlistName: string) {
         : `Найдено треков: ${tracks.length}. Ищем на YouTube…`,
       sourceUrl: source.sourceUrl,
     })
+
     for (let i = 0; i < tracks.length; i += BATCH) {
       const batch = tracks.slice(i, i + BATCH)
       const matchedBatch = []
@@ -94,14 +102,14 @@ async function runImport(id: string, url: string, playlistName: string) {
         if (source.platform !== 'youtube') await sleep(120)
       }
 
-      const job = getJob(id)
+      const job = await getJob(id)
       if (!job) return
       const all = [...job.tracks, ...matchedBatch]
       const matched = all.filter((t) => t.matchStatus === 'matched').length
       const unmatched = all.filter((t) => t.matchStatus !== 'matched').length
       const processed = all.length
 
-      updateJob(id, {
+      await updateJob(id, {
         tracks: all,
         processed,
         matched,
@@ -111,16 +119,16 @@ async function runImport(id: string, url: string, playlistName: string) {
       })
     }
 
-    const finalJob = getJob(id)
+    const finalJob = await getJob(id)
     if (!finalJob) return
-    updateJob(id, {
+    await updateJob(id, {
       status: 'succeeded',
       finishedAt: new Date().toISOString(),
       message: `Готово: ${finalJob.matched} на YouTube, ${finalJob.unmatched} без совпадения.`,
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Не удалось выполнить импорт.'
-    updateJob(id, {
+    await updateJob(id, {
       status: 'failed',
       finishedAt: new Date().toISOString(),
       error: message,

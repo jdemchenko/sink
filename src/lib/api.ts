@@ -1,23 +1,36 @@
 import type { ImportJobClient } from './types'
 
+async function readJson(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text()
+  try {
+    return JSON.parse(text) as Record<string, unknown>
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'Сервер вернул неожиданный ответ. Обнови страницу и попробуй снова.'
+        : 'Сервер импорта временно недоступен. Обнови страницу через минуту.',
+    )
+  }
+}
+
 export async function startImport(url: string, playlistName: string): Promise<ImportJobClient> {
   const res = await fetch('/api/import/url', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ url, playlistName }),
   })
-  const data = await res.json()
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Не удалось начать импорт')
+  const data = await readJson(res)
+  if (!res.ok || data.ok === false) {
+    throw new Error(typeof data.error === 'string' ? data.error : 'Не удалось начать импорт')
   }
   return data.job as ImportJobClient
 }
 
 export async function fetchImportJob(id: string): Promise<ImportJobClient> {
   const res = await fetch(`/api/import/jobs/${id}`)
-  const data = await res.json()
-  if (!res.ok || !data.ok) {
-    throw new Error(data.error || 'Задача не найдена')
+  const data = await readJson(res)
+  if (!res.ok || data.ok === false) {
+    throw new Error(typeof data.error === 'string' ? data.error : 'Задача не найдена')
   }
   return data.job as ImportJobClient
 }
@@ -28,7 +41,14 @@ export async function validateImportUrl(url: string): Promise<{ ok: true } | { o
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ url }),
   })
-  const data = await res.json()
-  if (!res.ok || !data.ok) return { ok: false, error: data.error || 'Некорректная ссылка' }
+  let data: Record<string, unknown>
+  try {
+    data = await readJson(res)
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Сервер недоступен' }
+  }
+  if (!res.ok || data.ok === false) {
+    return { ok: false, error: typeof data.error === 'string' ? data.error : 'Некорректная ссылка' }
+  }
   return { ok: true }
 }

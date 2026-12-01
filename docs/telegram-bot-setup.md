@@ -8,7 +8,7 @@
 |---|---|
 | `TELEGRAM_BOT_TOKEN` | Токен бота от BotFather |
 | `TELEGRAM_BOT_USERNAME` | Username бота без `@` (для Login Widget). По умолчанию в коде: `SinkMusicTgBot` |
-| `SESSION_SECRET` | Рекомендуется для публичного приложения: отдельный секрет подписи cookie. Если нет — берётся производная от токена бота |
+| `SESSION_SECRET` | **Обязателен в production** для подписи cookie. Без него вход через Telegram отключён. Не выводится из токена бота. Локально без него — только dev-fallback |
 
 Без токена и username API отвечает `configured: false`. UI **не** показывает баннер про отсутствие секретов — тихий гостевой режим (импорт и библиотека в браузере). Виджет Login появляется только когда секреты реально доступны runtime.
 
@@ -20,7 +20,7 @@
 4. Username бота → `TELEGRAM_BOT_USERNAME`.
 5. `/setdomain` у BotFather для этого бота — укажи **только хост** публичного HTTPS-домена Синка, без `https://` и без пути: `sink.apps.grok.bot`.
 6. На домене должна открываться страница `/privacy` (уже есть в приложении).
-7. В Cursor: Secrets → добавь `TELEGRAM_BOT_TOKEN` и `TELEGRAM_BOT_USERNAME` (и желательно `SESSION_SECRET`) → агент вызовет `bind-app-secrets`.
+7. В Cursor: Secrets → добавь `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME` и `SESSION_SECRET` → агент вызовет `bind-app-secrets`.
 8. Visibility приложения в publish dialog: **Public** — иначе друг увидит gate «sign in required», а не Синк.
 
 ## Локальная проверка

@@ -6,6 +6,8 @@ export type AuthConfig = {
   maxAuthAgeSec: number
   cookieName: string
   isProd: boolean
+  /** False in production when SESSION_SECRET is missing — auth cookies must not be issued. */
+  sessionReady: boolean
 }
 
 function readEnv(name: string): string | null {
@@ -17,23 +19,46 @@ function readEnv(name: string): string | null {
 /** Public Login Widget username (not a secret). Overridable via TELEGRAM_BOT_USERNAME. */
 const DEFAULT_BOT_USERNAME = 'SinkMusicTgBot'
 
+/** Local-only fallback. Never used when NODE_ENV=production. */
+const DEV_SESSION_SECRET = 'sink-dev-session-secret-not-for-prod'
+
+let warnedMissingSessionSecret = false
+
 export function getAuthConfig(): AuthConfig {
+  const isProd = process.env.NODE_ENV === 'production'
   const botToken = readEnv('TELEGRAM_BOT_TOKEN')
   const botUsername =
     readEnv('TELEGRAM_BOT_USERNAME')?.replace(/^@/, '') || DEFAULT_BOT_USERNAME
   const configured = Boolean(botToken && botUsername)
-  // Prefer dedicated SESSION_SECRET in production. Fallback derives from bot
-  // token so sessions still work when only Telegram secrets are bound.
-  const sessionSecret =
-    readEnv('SESSION_SECRET') ||
-    (botToken ? `sink-session:${botToken}` : 'sink-dev-session-secret-not-for-prod')
+  const fromEnv = readEnv('SESSION_SECRET')
+
+  let sessionSecret = fromEnv
+  let sessionReady = true
+
+  if (!sessionSecret) {
+    if (isProd) {
+      // No hardcoded secret and no derivation from the bot token.
+      sessionReady = false
+      sessionSecret = ''
+      if (!warnedMissingSessionSecret) {
+        warnedMissingSessionSecret = true
+        console.error(
+          '[sink] SESSION_SECRET is required in production; Telegram sessions disabled until it is set.',
+        )
+      }
+    } else {
+      sessionSecret = DEV_SESSION_SECRET
+    }
+  }
+
   return {
     configured,
     botToken,
     botUsername,
     sessionSecret,
+    sessionReady,
     maxAuthAgeSec: Number(process.env.TELEGRAM_AUTH_MAX_AGE_SEC || 86400),
     cookieName: 'sink_session',
-    isProd: process.env.NODE_ENV === 'production',
+    isProd,
   }
 }

@@ -11,6 +11,7 @@ import {
 import {
   fetchAuthConfig,
   fetchMe,
+  fetchServerLibrary,
   loginWithTelegram,
   logoutRequest,
   mergeGuestLibrary,
@@ -66,6 +67,26 @@ function AuthInner({ children }: { children: ReactNode }) {
         const me = await fetchMe()
         if (cancelled) return
         setUser(me.user)
+
+        // Multi-device: on session restore, server library is source of truth.
+        // Never write localStorage over the account until we have pulled first.
+        if (me.user) {
+          skipNextSync.current = true
+          try {
+            const server = await fetchServerLibrary()
+            if (cancelled) return
+            const hasServer = !libraryIsEmpty(server.library)
+            const hasLocal = !libraryIsEmpty(library)
+            if (hasServer) {
+              replaceLibrary(server.library)
+            } else if (hasLocal) {
+              // Seed empty account from this browser (write-through on next sync tick).
+              skipNextSync.current = false
+            }
+          } catch {
+            // Keep local cache; sync stays skipped until next library edit.
+          }
+        }
       } catch (err) {
         if (!cancelled) {
           setConfigMessage(err instanceof Error ? err.message : 'Не удалось проверить вход')
@@ -77,6 +98,8 @@ function AuthInner({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
     }
+    // Intentionally once on mount: use initial local library snapshot only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Debounced write-through when logged in

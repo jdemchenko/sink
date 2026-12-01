@@ -25,9 +25,23 @@ export async function sql<T = Record<string, unknown>>(
   return (await (await local).query<T>(text, params)).rows
 }
 
+/** Repo root locally; on Netlify Functions, included migrations sit at cwd. */
+async function resolveMigrationsDir(): Promise<string> {
+  const candidates = [
+    path.join(rootDir, 'migrations'),
+    path.join(process.cwd(), 'migrations'),
+    path.resolve('migrations'),
+  ]
+  for (const dir of candidates) {
+    const files = await readdir(dir).catch(() => [] as string[])
+    if (files.some((f) => f.endsWith('.sql'))) return dir
+  }
+  return candidates[0]!
+}
+
 async function startLocal(): Promise<PGlite> {
   const db = new PGlite()
-  const migrationsDir = path.join(rootDir, 'migrations')
+  const migrationsDir = await resolveMigrationsDir()
   const files = (await readdir(migrationsDir).catch(() => []))
     .filter((f) => f.endsWith('.sql'))
     .sort()

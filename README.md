@@ -21,6 +21,8 @@ npm start
 
 На Cursor Apps / Vercel Vite отдаёт `dist` статикой; `/api/*` идёт в Express через `api/index.ts`, SPA deep links — через `vercel.json` rewrites на `index.html`.
 
+На **Netlify**: тот же `dist` + Express в `netlify/functions/api.ts` (`serverless-http`), redirects в `netlify.toml`. Пошагово: `docs/netlify-deploy.md`.
+
 Опционально для реального виджета (нужен домен BotFather на HTTPS):
 
 ```bash
@@ -29,11 +31,13 @@ export TELEGRAM_BOT_USERNAME=...
 npm run dev
 ```
 
-Секреты не коммить. На publish — Cursor Secrets / `bind-app-secrets`. См. `docs/telegram-bot-setup.md`.
+Секреты не коммить. На Cursor publish — Secrets / `bind-app-secrets`. На Netlify — Environment variables в UI (те же имена). См. `docs/telegram-bot-setup.md` и `docs/netlify-deploy.md`.
 
 ## База данных
 
-`cursor-app.json` запрашивает Postgres у Cursor Apps. Локально без `DATABASE_URL` используется in-memory PGlite. Миграции: `migrations/*.sql`, применяются в `npm run build` через `scripts/migrate.mjs`.
+`cursor-app.json` запрашивает Postgres у Cursor Apps. Локально без `DATABASE_URL` — in-memory PGlite. Миграции: `migrations/*.sql`, в `npm run build` через `scripts/migrate.mjs`.
+
+На Netlify Cursor Apps DB недоступна: задай внешний `DATABASE_URL` (Neon / свой Postgres). Без него serverless API не сохранит юзеров, библиотеку и import jobs между вызовами.
 
 ## Скрипты
 

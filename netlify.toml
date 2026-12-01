@@ -1,0 +1,31 @@
+# Sink on Netlify: Vite SPA (dist) + Express API as a Function.
+# See docs/netlify-deploy.md for env vars and connect steps.
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+[functions]
+  node_bundler = "esbuild"
+  external_node_modules = ["express", "pg", "@electric-sql/pglite"]
+  included_files = ["migrations/**"]
+
+# Free tier caps at 10s; Pro allows up to 26s. Progressive /step keeps work short.
+[functions."api"]
+  timeout = 26
+
+# API first (rewrite → Function), then SPA history fallback.
+[[redirects]]
+  force = true
+  from = "/api/*"
+  status = 200
+  to = "/.netlify/functions/api/:splat"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

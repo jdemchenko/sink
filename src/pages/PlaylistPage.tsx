@@ -20,8 +20,20 @@ function statusLabel(status?: MatchStatus, percent?: number) {
 export function PlaylistPage() {
   const { id = '' } = useParams()
   const navigate = useNavigate()
-  const { library, getPlaylist, playTrack, renamePlaylist, deletePlaylist, removeTrackFromPlaylist } = useApp()
+  const {
+    library,
+    getPlaylist,
+    playTrack,
+    renamePlaylist,
+    deletePlaylist,
+    removeTrackFromPlaylist,
+    activeImport,
+  } = useApp()
   const playlist = getPlaylist(id)
+  const importingHere =
+    activeImport &&
+    activeImport.playlistId === id &&
+    (activeImport.status === 'running' || activeImport.status === 'queued')
 
   if (!playlist) {
     return (
@@ -56,6 +68,12 @@ export function PlaylistPage() {
         <h1 className="page__title">{playlist.name}</h1>
         {playlist.description && <p className="page__lead">{playlist.description}</p>}
         <p className="section-note">{statsParts.join(' · ')}</p>
+        {importingHere && (
+          <p className="section-note" aria-live="polite">
+            Импорт идёт: {activeImport.processed}/{activeImport.total || '…'} · найденные уже можно
+            слушать
+          </p>
+        )}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.5rem' }}>
           {matched.length > 0 && (
             <button
@@ -63,7 +81,7 @@ export function PlaylistPage() {
               className="btn btn--primary"
               onClick={() => playTrack(matched[0], playableQueue)}
             >
-              Слушать
+              {importingHere ? `Слушать найденные (${matched.length})` : 'Слушать'}
             </button>
           )}
           <button

@@ -4,7 +4,7 @@ import express from 'express'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getAuthConfig } from './config.ts'
-import { getImportJob, startImport } from './importService.ts'
+import { getImportJob, startImport, stepImport } from './importService.ts'
 import { parseSourceUrl } from './parseUrl.ts'
 import { allowRequest, clientKey } from './rateLimit.ts'
 import {
@@ -56,7 +56,7 @@ export function createApp() {
     res.json({
       ok: true,
       service: 'sink',
-      phase: 'E-public',
+      phase: 'E-public-progressive',
       telegramConfigured: cfg.configured,
       sessionReady: cfg.sessionReady,
     })
@@ -227,6 +227,29 @@ export function createApp() {
       return
     }
     res.json({ ok: true, job })
+  })
+
+  /** Process next batch — client-driven so progress streams and serverless stays alive. */
+  app.post('/api/import/jobs/:id/step', async (req, res) => {
+    const key = `step:${clientKey(req)}`
+    if (!allowRequest(key, 180, 60_000)) {
+      res.status(429).json({ ok: false, error: 'Слишком много запросов. Подожди минуту.' })
+      return
+    }
+    const id = String(req.params.id || '')
+    if (!/^job-[a-z0-9]+-[a-f0-9]{16,}$/i.test(id)) {
+      res.status(404).json({ ok: false, error: 'Задача не найдена' })
+      return
+    }
+    try {
+      const job = await stepImport(id)
+      res.json({ ok: true, job })
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Ошибка шага импорта',
+      })
+    }
   })
 
   if (isProd) {

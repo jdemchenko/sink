@@ -25,7 +25,17 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers || {}),
     },
   })
-  const data = await res.json()
+  const text = await res.text()
+  let data: { ok?: boolean; error?: string }
+  try {
+    data = JSON.parse(text) as { ok?: boolean; error?: string }
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'Сервер вернул неожиданный ответ. Обнови страницу.'
+        : 'Сервер временно недоступен. Попробуй позже.',
+    )
+  }
   if (!res.ok || data.ok === false) {
     throw new Error(data.error || `Ошибка ${res.status}`)
   }

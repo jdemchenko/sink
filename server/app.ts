@@ -209,7 +209,7 @@ export function createApp() {
     }
   })
 
-  app.get('/api/import/jobs/:id', (req, res) => {
+  app.get('/api/import/jobs/:id', async (req, res) => {
     const key = `job:${clientKey(req)}`
     if (!allowRequest(key, 120, 60_000)) {
       res.status(429).json({ ok: false, error: 'Слишком много запросов. Подожди минуту.' })
@@ -221,7 +221,7 @@ export function createApp() {
       res.status(404).json({ ok: false, error: 'Задача не найдена' })
       return
     }
-    const job = getImportJob(id)
+    const job = await getImportJob(id)
     if (!job) {
       res.status(404).json({ ok: false, error: 'Задача не найдена' })
       return

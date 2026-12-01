@@ -6,7 +6,7 @@
   ],
   "functions": {
     "api/index.ts": {
-      "maxDuration": 60,
+      "maxDuration": 300,
       "includeFiles": "{migrations/**,dist/**,server/**}"
     }
   }

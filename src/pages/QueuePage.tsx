@@ -4,7 +4,7 @@ import { useApp } from '../lib/AppContext'
 import '../components/ui.css'
 
 export function QueuePage() {
-  const { library, player, playTrack } = useApp()
+  const { library, player, playTrack, shuffleQueue } = useApp()
   const tracks = player.queue.map((id) => library.tracks[id]).filter(Boolean)
 
   return (
@@ -12,6 +12,13 @@ export function QueuePage() {
       <header className="page__header anim-rise">
         <h1 className="page__title">Очередь</h1>
         <p className="page__lead">Что играет дальше. Если видео не загрузилось, очередь сама не раздувается.</p>
+        {tracks.length > 1 && (
+          <div style={{ marginTop: '0.5rem' }}>
+            <button type="button" className="btn btn--ghost" onClick={shuffleQueue}>
+              Перемешать
+            </button>
+          </div>
+        )}
       </header>
 
       {tracks.length === 0 ? (

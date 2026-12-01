@@ -37,8 +37,18 @@ export function YoutubePlayer() {
   const playerRef = useRef<any>(null)
   const videoIdRef = useRef<string | null>(null)
   const failureTimer = useRef<number | null>(null)
+  const wantPlayRef = useRef(false)
+  const resumeAttemptsRef = useRef(0)
+  const skipNextRef = useRef(skipNext)
+  const setPlayingRef = useRef(setPlaying)
+  const reportEmbedErrorRef = useRef(reportEmbedError)
   const track = player.currentTrackId ? library.tracks[player.currentTrackId] : null
   const youtubeId = track?.youtubeId
+
+  wantPlayRef.current = player.isPlaying
+  skipNextRef.current = skipNext
+  setPlayingRef.current = setPlaying
+  reportEmbedErrorRef.current = reportEmbedError
 
   useEffect(() => {
     let cancelled = false
@@ -53,7 +63,7 @@ export function YoutubePlayer() {
           width: '100%',
           height: '100%',
           playerVars: {
-            autoplay: 0,
+            autoplay: 1,
             controls: 1,
             rel: 0,
             modestbranding: 1,
@@ -65,12 +75,35 @@ export function YoutubePlayer() {
               syncPlayback()
             },
             onStateChange: (e: any) => {
-              // 0 ended, 1 playing, 2 paused
-              if (e.data === 1) setPlaying(true)
-              if (e.data === 2) setPlaying(false)
-              if (e.data === 0) {
-                // Natural end — advance once, reset failure streak via skipNext
-                skipNext()
+              const YT = window.YT?.PlayerState
+              const playing = YT?.PLAYING ?? 1
+              const paused = YT?.PAUSED ?? 2
+              const ended = YT?.ENDED ?? 0
+
+              if (e.data === playing) {
+                resumeAttemptsRef.current = 0
+                setPlayingRef.current(true)
+                return
+              }
+
+              if (e.data === paused) {
+                // loadVideoById often emits a transient PAUSED — don't drop isPlaying
+                // or the next track sits idle until the user hits play again.
+                if (wantPlayRef.current && resumeAttemptsRef.current < 4) {
+                  resumeAttemptsRef.current += 1
+                  try {
+                    playerRef.current?.playVideo()
+                  } catch {
+                    /* ignore */
+                  }
+                  return
+                }
+                setPlayingRef.current(false)
+                return
+              }
+
+              if (e.data === ended) {
+                skipNextRef.current()
               }
             },
             onError: () => {
@@ -88,7 +121,13 @@ export function YoutubePlayer() {
       if (!p || !youtubeId) return
       if (videoIdRef.current !== youtubeId) {
         videoIdRef.current = youtubeId
-        p.loadVideoById(youtubeId)
+        resumeAttemptsRef.current = 0
+        try {
+          // loadVideoById both cues and starts playback (unlike cueVideoById).
+          p.loadVideoById(youtubeId)
+        } catch {
+          /* ignore */
+        }
       }
       if (player.isPlaying) {
         try {
@@ -111,7 +150,7 @@ export function YoutubePlayer() {
       const delay = Math.min(4000, 400 * 2 ** Math.min(failures, 3))
       if (failureTimer.current) window.clearTimeout(failureTimer.current)
       failureTimer.current = window.setTimeout(() => {
-        reportEmbedError('Не удалось загрузить видео YouTube')
+        reportEmbedErrorRef.current('Не удалось загрузить видео YouTube')
       }, delay)
     }
 
@@ -123,7 +162,7 @@ export function YoutubePlayer() {
       cancelled = true
       if (failureTimer.current) window.clearTimeout(failureTimer.current)
     }
-  }, [youtubeId, player.isPlaying, player.skipFailures, reportEmbedError, setPlaying, skipNext])
+  }, [youtubeId, player.isPlaying, player.skipFailures])
 
   // Position poll
   useEffect(() => {

@@ -37,6 +37,8 @@ type AppContextValue = {
   renamePlaylist: (id: string, name: string) => void
   deletePlaylist: (id: string) => void
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void
+  shufflePlaylist: (playlistId: string, opts?: { play?: boolean }) => void
+  shuffleQueue: () => void
   playTrack: (track: Track, queue?: string[]) => void
   togglePlay: () => void
   setPlaying: (playing: boolean) => void
@@ -48,6 +50,17 @@ type AppContextValue = {
   setPosition: (sec: number) => void
   reportEmbedError: (message: string) => void
   clearEmbedError: () => void
+}
+
+function shuffleIds(ids: string[]): string[] {
+  const next = [...ids]
+  for (let i = next.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = next[i]!
+    next[i] = next[j]!
+    next[j] = tmp
+  }
+  return next
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -232,6 +245,63 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const shufflePlaylist = useCallback((playlistId: string, opts?: { play?: boolean }) => {
+    const shouldPlay = Boolean(opts?.play)
+    setLibrary((prev) => {
+      const target = prev.playlists.find((p) => p.id === playlistId)
+      if (!target || target.trackIds.length < 2) return prev
+      const shuffled = shuffleIds(target.trackIds)
+      const playlists = prev.playlists.map((p) =>
+        p.id === playlistId ? { ...p, trackIds: shuffled } : p,
+      )
+
+      const playable = shuffled.filter((id) => {
+        const t = prev.tracks[id]
+        return Boolean(t?.youtubeId && t.matchStatus === 'matched')
+      })
+
+      queueMicrotask(() => {
+        setPlayer((p) => {
+          if (shouldPlay && playable[0]) {
+            const first = prev.tracks[playable[0]]
+            return {
+              ...p,
+              currentTrackId: playable[0],
+              queue: playable,
+              isPlaying: Boolean(first?.youtubeId),
+              positionSec: 0,
+              videoOpen: Boolean(first?.youtubeId),
+              embedError: null,
+              skipFailures: 0,
+            }
+          }
+
+          if (!p.queue.length) return p
+          const touchesPlaylist =
+            (p.currentTrackId != null && shuffled.includes(p.currentTrackId)) ||
+            p.queue.some((id) => shuffled.includes(id))
+          if (!touchesPlaylist || playable.length < 2) return p
+          const current =
+            p.currentTrackId && playable.includes(p.currentTrackId) ? p.currentTrackId : playable[0]!
+          const rest = playable.filter((id) => id !== current)
+          return { ...p, queue: [current, ...rest], currentTrackId: current }
+        })
+      })
+
+      return { ...prev, playlists }
+    })
+  }, [])
+
+  const shuffleQueue = useCallback(() => {
+    setPlayer((prev) => {
+      if (prev.queue.length < 2) return prev
+      const current = prev.currentTrackId
+      const rest = shuffleIds(prev.queue.filter((id) => id !== current))
+      const queue = current ? [current, ...rest] : rest
+      return { ...prev, queue }
+    })
+  }, [])
+
   const playTrack = useCallback((track: Track, queue: string[] = []) => {
     setPlayer((prev) => ({
       ...prev,
@@ -284,6 +354,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         currentTrackId: next,
         positionSec: 0,
         isPlaying: true,
+        // Keep the dock available so the iframe can actually start the next video.
+        videoOpen: true,
         embedError: null,
         // intentional user skip resets failure streak
         skipFailures: 0,
@@ -301,6 +373,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         currentTrackId: prevId,
         positionSec: 0,
         isPlaying: true,
+        videoOpen: true,
         embedError: null,
         skipFailures: 0,
       }
@@ -358,6 +431,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           currentTrackId: next,
           positionSec: 0,
           isPlaying: true,
+          videoOpen: true,
         }
       }
 
@@ -389,6 +463,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       renamePlaylist,
       deletePlaylist,
       removeTrackFromPlaylist,
+      shufflePlaylist,
+      shuffleQueue,
       playTrack,
       togglePlay,
       setPlaying,
@@ -416,6 +492,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       renamePlaylist,
       deletePlaylist,
       removeTrackFromPlaylist,
+      shufflePlaylist,
+      shuffleQueue,
       playTrack,
       togglePlay,
       setPlaying,

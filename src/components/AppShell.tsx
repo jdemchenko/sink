@@ -12,6 +12,7 @@ export function AppShell() {
     library,
     player,
     togglePlay,
+    shuffleQueue,
     toggleRepeat,
     toggleVideo,
     closeVideo,
@@ -57,6 +58,7 @@ export function AppShell() {
         onTogglePlay={togglePlay}
         onPrev={skipPrev}
         onNext={skipNext}
+        onShuffle={shuffleQueue}
         onToggleRepeat={toggleRepeat}
         onToggleVideo={toggleVideo}
         onCloseVideo={closeVideo}

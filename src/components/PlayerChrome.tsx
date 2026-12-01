@@ -13,6 +13,7 @@ type Props = {
   onTogglePlay: () => void
   onPrev: () => void
   onNext: () => void
+  onShuffle: () => void
   onToggleRepeat: () => void
   onToggleVideo: () => void
   onCloseVideo: () => void
@@ -37,6 +38,7 @@ export function PlayerChrome({
   onTogglePlay,
   onPrev,
   onNext,
+  onShuffle,
   onToggleRepeat,
   onToggleVideo,
   onCloseVideo,
@@ -46,6 +48,7 @@ export function PlayerChrome({
   const duration = track?.durationSec ?? 0
   const progress = duration ? Math.min(100, (positionSec / duration) * 100) : 0
   const canPlay = Boolean(track?.youtubeId)
+  const canShuffle = queueCount > 1
 
   return (
     <>
@@ -98,6 +101,15 @@ export function PlayerChrome({
           </div>
 
           <div className="player-chrome__controls">
+            <button
+              type="button"
+              className="btn btn--icon player-chrome__ctrl"
+              onClick={onShuffle}
+              aria-label="Перемешать очередь"
+              disabled={!canShuffle}
+            >
+              <ShuffleIcon />
+            </button>
             <button type="button" className="btn btn--icon player-chrome__ctrl" onClick={onPrev} aria-label="Предыдущий">
               <PrevIcon />
             </button>
@@ -183,6 +195,14 @@ function RepeatIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z" />
+    </svg>
+  )
+}
+
+function ShuffleIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z" />
     </svg>
   )
 }

@@ -24,6 +24,7 @@ export function PlaylistPage() {
     library,
     getPlaylist,
     playTrack,
+    shufflePlaylist,
     renamePlaylist,
     deletePlaylist,
     removeTrackFromPlaylist,
@@ -82,6 +83,15 @@ export function PlaylistPage() {
               onClick={() => playTrack(matched[0], playableQueue)}
             >
               {importingHere ? `Слушать найденные (${matched.length})` : 'Слушать'}
+            </button>
+          )}
+          {tracks.length > 1 && (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() => shufflePlaylist(playlist.id, { play: matched.length > 0 })}
+            >
+              Перемешать
             </button>
           )}
           <button

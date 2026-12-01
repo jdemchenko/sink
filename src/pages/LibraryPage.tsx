@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { artworkForTrack, CoverThumb } from '../components/CoverThumb'
 import { EmptyState } from '../components/EmptyState'
 import { useApp } from '../lib/AppContext'
 import '../components/ui.css'
@@ -26,11 +27,16 @@ export function LibraryPage() {
       ) : (
         <div className="anim-fade">
           <ul className="list-plain">
-            {library.playlists.map((pl) => (
+            {library.playlists.map((pl) => {
+              const coverTrack = pl.trackIds.map((id) => library.tracks[id]).find((t) => artworkForTrack(t || {}))
+              return (
               <li key={pl.id}>
                 <div className="playlist-row-wrap">
                   <Link className="playlist-row" to={`/app/library/${pl.id}`}>
-                    <span className="playlist-row__thumb" aria-hidden="true" />
+                    <CoverThumb
+                      className="playlist-row__thumb"
+                      url={coverTrack ? artworkForTrack(coverTrack) : undefined}
+                    />
                     <span className="playlist-row__meta">
                       <span className="playlist-row__title">{pl.name}</span>
                       <span className="playlist-row__sub">
@@ -58,7 +64,7 @@ export function LibraryPage() {
                   </button>
                 </div>
               </li>
-            ))}
+            )})}
           </ul>
           <div style={{ marginTop: '1.25rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Link className="btn btn--primary" to="/app/import">

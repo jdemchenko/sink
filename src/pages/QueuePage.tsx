@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { artworkForTrack, CoverThumb } from '../components/CoverThumb'
 import { EmptyState } from '../components/EmptyState'
 import { useApp } from '../lib/AppContext'
 import '../components/ui.css'
@@ -41,7 +42,7 @@ export function QueuePage() {
                   disabled={!track.youtubeId}
                   aria-current={isCurrent ? 'true' : undefined}
                 >
-                  <span className="track-row__thumb" aria-hidden="true" />
+                  <CoverThumb url={artworkForTrack(track)} />
                   <span className="track-row__meta">
                     <span className="track-row__title">
                       {isCurrent ? '▶ ' : ''}

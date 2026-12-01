@@ -1,0 +1,13 @@
+.cover-thumb__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.track-row__thumb.has-art,
+.playlist-row__thumb.has-art {
+  background: #0b1c2c;
+  overflow: hidden;
+}

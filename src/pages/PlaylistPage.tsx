@@ -1,4 +1,5 @@
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { artworkForTrack, CoverThumb } from '../components/CoverThumb'
 import { EmptyState } from '../components/EmptyState'
 import { useApp } from '../lib/AppContext'
 import type { MatchStatus } from '../lib/types'
@@ -139,7 +140,7 @@ export function PlaylistPage() {
                   }}
                   disabled={!canPlayInApp(track)}
                 >
-                  <span className="track-row__thumb" aria-hidden="true" />
+                  <CoverThumb url={artworkForTrack(track)} />
                   <span className="track-row__meta">
                     <span className="track-row__title">{track.title}</span>
                     <span className="track-row__sub">

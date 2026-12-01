@@ -71,7 +71,7 @@ export async function matchTrackToYoutube(
       title: track.title,
       artist: track.artist,
       durationSec: track.durationMs ? Math.round(track.durationMs / 1000) : 0,
-      artworkUrl: track.artworkUrl,
+      artworkUrl: track.artworkUrl || youtubeThumb(track.sourceId),
       sourceUrl: track.sourceUrl,
       platform,
       externalId: track.sourceId,
@@ -111,7 +111,7 @@ export async function matchTrackToYoutube(
     title: track.title,
     artist: track.artist,
     durationSec: track.durationMs ? Math.round(track.durationMs / 1000) : 0,
-    artworkUrl: track.artworkUrl,
+    artworkUrl: track.artworkUrl || youtubeThumb(best.hit.videoId),
     sourceUrl: track.sourceUrl,
     platform,
     externalId: track.sourceId,
@@ -121,6 +121,10 @@ export async function matchTrackToYoutube(
     matchStatus: status,
     matchNote: `Совпадение ${percent}% · «${best.hit.title}»`,
   }
+}
+
+function youtubeThumb(videoId: string): string {
+  return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
 }
 
 function unmatched(track: SourceTrack, platform: SourcePlatform, note: string): MatchedTrack {

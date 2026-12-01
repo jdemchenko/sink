@@ -25,6 +25,7 @@ type AppContextValue = {
   player: PlayerState
   loadDemo: () => void
   clearLibrary: () => void
+  replaceLibrary: (next: LibraryState) => void
   getPlaylist: (id: string) => Playlist | undefined
   upsertFromImportJob: (job: ImportJobClient) => string
   renamePlaylist: (id: string, name: string) => void
@@ -74,6 +75,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const clearLibrary = useCallback(() => {
     setLibrary({ playlists: [], tracks: {} })
     setPlayer(defaultPlayer())
+  }, [])
+
+  const replaceLibrary = useCallback((next: LibraryState) => {
+    setLibrary({
+      playlists: next.playlists || [],
+      tracks: next.tracks || {},
+    })
   }, [])
 
   const getPlaylist = useCallback(
@@ -311,6 +319,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       player,
       loadDemo,
       clearLibrary,
+      replaceLibrary,
       getPlaylist,
       upsertFromImportJob,
       renamePlaylist,
@@ -333,6 +342,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       player,
       loadDemo,
       clearLibrary,
+      replaceLibrary,
       getPlaylist,
       upsertFromImportJob,
       renamePlaylist,

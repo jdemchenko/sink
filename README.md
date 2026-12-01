@@ -1,6 +1,6 @@
 # Синк
 
-Веб-сервис: ссылка Spotify / Яндекс / плейлист YouTube → match на YouTube → библиотека + плеер.
+Веб-сервис: ссылка Spotify / Яндекс / плейлист YouTube → match на YouTube → библиотека + плеер. Вход — через Telegram Login.
 
 ## Запуск
 
@@ -10,36 +10,38 @@ npm install
 npm run dev
 ```
 
-Откроется UI на `http://127.0.0.1:5173`, API на `http://127.0.0.1:8787` (прокси `/api` через Vite).
+UI: `http://127.0.0.1:5173` · API: `http://127.0.0.1:8787` (прокси `/api`).
 
-Отдельно:
+Опционально для реального виджета (нужен домен BotFather на HTTPS):
 
 ```bash
-npm run dev:api   # Express API
-npm run dev:web   # Vite UI
+export TELEGRAM_BOT_TOKEN=...
+export TELEGRAM_BOT_USERNAME=...
+npm run dev
 ```
+
+Секреты не коммить. На publish — Cursor Secrets / `bind-app-secrets`. См. `docs/telegram-bot-setup.md`.
 
 ## Скрипты
 
 | Команда | Назначение |
 |---|---|
-| `npm run dev` | API + UI вместе |
-| `npm run build` | Production-сборка UI |
-| `npm run preview` | Превью UI-сборки |
+| `npm run dev` | API + UI |
+| `npm run build` | Сборка UI |
+| `npm run preview` | Превью UI |
 
 ## Маршруты UI
 
 - `/` — лендинг
-- `/app/import` — импорт по ссылке + прогресс
+- `/app/import` — импорт
 - `/app/library`, `/app/library/:id` — библиотека
 - `/app/queue` — очередь
-- `/login`, `/privacy` — заглушки (Telegram — фаза C)
+- `/login` — Telegram Login / профиль
+- `/privacy` — политика (нужна для Login domain)
 
-## API
+## API (auth)
 
-- `GET /api/health`
-- `POST /api/import/validate` `{ url }`
-- `POST /api/import/url` `{ url, playlistName? }` → job
-- `GET /api/import/jobs/:id`
-
-Гостевая библиотека — в `localStorage`. Telegram и publish — следующие фазы.
+- `GET /api/auth/config` — настроен ли бот
+- `POST /api/auth/telegram` — проверка Login Widget + httpOnly cookie
+- `GET /api/auth/me` · `POST /api/auth/logout`
+- `GET|PUT /api/library/server` · `POST /api/library/merge`

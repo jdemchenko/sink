@@ -1,16 +1,139 @@
+import cookieParser from 'cookie-parser'
 import cors from 'cors'
 import express from 'express'
+import { getAuthConfig } from './config.ts'
 import { getImportJob, startImport } from './importService.ts'
 import { parseSourceUrl } from './parseUrl.ts'
+import {
+  clearSessionCookie,
+  createSessionToken,
+  readSession,
+  setSessionCookie,
+} from './session.ts'
+import { verifyTelegramLogin } from './telegramAuth.ts'
+import {
+  getLibrary,
+  getUser,
+  mergeGuestLibrary,
+  publicUser,
+  saveLibrary,
+  upsertUser,
+} from './userStore.ts'
 
 const PORT = Number(process.env.PORT || 8787)
 
 const app = express()
-app.use(cors())
-app.use(express.json({ limit: '100kb' }))
+app.use(
+  cors({
+    origin: true,
+    credentials: true,
+  }),
+)
+app.use(cookieParser())
+app.use(express.json({ limit: '2mb' }))
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'sink', phase: 'B' })
+  const cfg = getAuthConfig()
+  res.json({
+    ok: true,
+    service: 'sink',
+    phase: 'C',
+    telegramConfigured: cfg.configured,
+  })
+})
+
+app.get('/api/auth/config', (_req, res) => {
+  const cfg = getAuthConfig()
+  res.json({
+    ok: true,
+    configured: cfg.configured,
+    botUsername: cfg.botUsername,
+    message: cfg.configured
+      ? null
+      : 'Telegram не настроен. Задай TELEGRAM_BOT_TOKEN и TELEGRAM_BOT_USERNAME.',
+  })
+})
+
+app.get('/api/auth/me', async (req, res) => {
+  const session = readSession(req)
+  if (!session) {
+    res.json({ ok: true, user: null })
+    return
+  }
+  const user = await getUser(session.telegramId)
+  if (!user) {
+    clearSessionCookie(res)
+    res.json({ ok: true, user: null })
+    return
+  }
+  res.json({ ok: true, user: publicUser(user) })
+})
+
+app.post('/api/auth/telegram', async (req, res) => {
+  const verified = verifyTelegramLogin((req.body || {}) as Record<string, unknown>)
+  if (!verified.ok) {
+    res.status(401).json({ ok: false, error: verified.error })
+    return
+  }
+  const { user: tg } = verified
+  const stored = await upsertUser({
+    telegramId: tg.id,
+    firstName: tg.first_name || 'Telegram',
+    lastName: tg.last_name,
+    username: tg.username,
+    photoUrl: tg.photo_url,
+  })
+  const token = createSessionToken(stored.telegramId)
+  setSessionCookie(res, token)
+  const library = await getLibrary(stored.telegramId)
+  res.json({
+    ok: true,
+    user: publicUser(stored),
+    library: { playlists: library.playlists, tracks: library.tracks },
+  })
+})
+
+app.post('/api/auth/logout', (_req, res) => {
+  clearSessionCookie(res)
+  res.json({ ok: true })
+})
+
+app.get('/api/library/server', async (req, res) => {
+  const session = readSession(req)
+  if (!session) {
+    res.status(401).json({ ok: false, error: 'Нужен вход через Telegram.' })
+    return
+  }
+  const library = await getLibrary(session.telegramId)
+  res.json({ ok: true, library: { playlists: library.playlists, tracks: library.tracks } })
+})
+
+app.put('/api/library/server', async (req, res) => {
+  const session = readSession(req)
+  if (!session) {
+    res.status(401).json({ ok: false, error: 'Нужен вход через Telegram.' })
+    return
+  }
+  const playlists = Array.isArray(req.body?.playlists) ? req.body.playlists : []
+  const tracks = req.body?.tracks && typeof req.body.tracks === 'object' ? req.body.tracks : {}
+  const library = await saveLibrary(session.telegramId, { playlists, tracks })
+  res.json({ ok: true, library: { playlists: library.playlists, tracks: library.tracks } })
+})
+
+app.post('/api/library/merge', async (req, res) => {
+  const session = readSession(req)
+  if (!session) {
+    res.status(401).json({ ok: false, error: 'Нужен вход через Telegram.' })
+    return
+  }
+  const playlists = Array.isArray(req.body?.playlists) ? req.body.playlists : []
+  const tracks = req.body?.tracks && typeof req.body.tracks === 'object' ? req.body.tracks : {}
+  const library = await mergeGuestLibrary(session.telegramId, { playlists, tracks })
+  res.json({
+    ok: true,
+    library: { playlists: library.playlists, tracks: library.tracks },
+    message: 'Локальная библиотека перенесена в аккаунт.',
+  })
 })
 
 app.post('/api/import/validate', (req, res) => {
@@ -47,5 +170,6 @@ app.get('/api/import/jobs/:id', (req, res) => {
 })
 
 app.listen(PORT, '127.0.0.1', () => {
-  console.log(`[sink-api] http://127.0.0.1:${PORT}`)
+  const cfg = getAuthConfig()
+  console.log(`[sink-api] http://127.0.0.1:${PORT} telegram=${cfg.configured ? `@${cfg.botUsername}` : 'off'}`)
 })

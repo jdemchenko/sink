@@ -18,6 +18,7 @@ export function AppShell() {
     closeVideo,
     skipNext,
     skipPrev,
+    seekTo,
     clearEmbedError,
   } = useApp()
 
@@ -65,6 +66,7 @@ export function AppShell() {
         onToggleRepeat={toggleRepeat}
         onToggleVideo={toggleVideo}
         onCloseVideo={closeVideo}
+        onSeek={seekTo}
         onOpenQueue={() => navigate('/app/queue')}
         onClearError={clearEmbedError}
       />

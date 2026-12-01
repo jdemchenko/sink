@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { Track } from '../lib/types'
 import { artworkForTrack, CoverThumb, sharedArtworkUrls } from './CoverThumb'
 import { YoutubePlayer } from './YoutubePlayer'
@@ -21,6 +21,7 @@ type Props = {
   onToggleRepeat: () => void
   onToggleVideo: () => void
   onCloseVideo: () => void
+  onSeek: (sec: number) => void
   onOpenQueue: () => void
   onClearError: () => void
 }
@@ -48,15 +49,57 @@ export function PlayerChrome({
   onToggleRepeat,
   onToggleVideo,
   onCloseVideo,
+  onSeek,
   onOpenQueue,
   onClearError,
 }: Props) {
   const duration = track?.durationSec ?? 0
-  const progress = duration ? Math.min(100, (positionSec / duration) * 100) : 0
   const canPlay = Boolean(track?.youtubeId)
+  const canSeek = canPlay && duration > 0
   const canShuffle = queueCount > 1 || shuffle
   const sharedArt = useMemo(() => sharedArtworkUrls(queueTracks), [queueTracks])
   const coverUrl = track ? artworkForTrack(track, sharedArt) : undefined
+
+  const trackId = track?.id ?? null
+  const [scrubbing, setScrubbing] = useState(false)
+  const [draftSec, setDraftSec] = useState(0)
+  const [scrubTrackId, setScrubTrackId] = useState(trackId)
+  const scrubbingRef = useRef(false)
+  const draftSecRef = useRef(0)
+
+  // Drop an in-progress scrub when the track changes (skip / auto-advance).
+  if (scrubTrackId !== trackId) {
+    setScrubTrackId(trackId)
+    scrubbingRef.current = false
+    if (scrubbing) setScrubbing(false)
+    if (draftSec !== 0) setDraftSec(0)
+  }
+
+  const displaySec = scrubbing ? draftSec : positionSec
+  const progress = duration ? Math.min(100, (displaySec / duration) * 100) : 0
+
+  function beginScrub(sec: number) {
+    scrubbingRef.current = true
+    draftSecRef.current = sec
+    setScrubbing(true)
+    setDraftSec(sec)
+  }
+
+  function moveScrub(sec: number) {
+    if (!scrubbingRef.current) beginScrub(sec)
+    else {
+      draftSecRef.current = sec
+      setDraftSec(sec)
+    }
+  }
+
+  function endScrub() {
+    if (!scrubbingRef.current) return
+    const sec = draftSecRef.current
+    scrubbingRef.current = false
+    setScrubbing(false)
+    onSeek(sec)
+  }
 
   return (
     <>
@@ -77,8 +120,37 @@ export function PlayerChrome({
       </div>
 
       <footer className="player-chrome" aria-label="Плеер">
-        <div className="player-chrome__progress" aria-hidden="true">
-          <div className="player-chrome__progress-fill" style={{ width: `${progress}%` }} />
+        <div className={`player-chrome__scrub ${scrubbing ? 'is-scrubbing' : ''}`}>
+          <div className="player-chrome__progress" aria-hidden="true">
+            <div className="player-chrome__progress-fill" style={{ width: `${progress}%` }} />
+          </div>
+          <input
+            type="range"
+            className="player-chrome__scrub-input"
+            min={0}
+            max={duration || 1}
+            step={0.25}
+            value={Math.min(displaySec, duration || 0)}
+            disabled={!canSeek}
+            aria-label="Перемотка"
+            aria-valuetext={`${formatTime(displaySec)} из ${formatTime(duration)}`}
+            onPointerDown={(e) => {
+              if (!canSeek) return
+              beginScrub(Number((e.target as HTMLInputElement).value))
+            }}
+            onChange={(e) => {
+              if (!canSeek) return
+              moveScrub(Number(e.target.value))
+            }}
+            onPointerUp={endScrub}
+            onPointerCancel={endScrub}
+            onKeyUp={(e) => {
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
+                endScrub()
+              }
+            }}
+            onBlur={endScrub}
+          />
         </div>
 
         {embedError && (

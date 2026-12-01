@@ -7,7 +7,8 @@
 }
 
 .track-row__thumb.has-art,
-.playlist-row__thumb.has-art {
+.playlist-row__thumb.has-art,
+.player-chrome__cover.has-art {
   background: #0b1c2c;
   overflow: hidden;
 }

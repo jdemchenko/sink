@@ -12,7 +12,7 @@ export function AppShell() {
     library,
     player,
     togglePlay,
-    shuffleQueue,
+    toggleShuffle,
     toggleRepeat,
     toggleVideo,
     closeVideo,
@@ -22,6 +22,7 @@ export function AppShell() {
   } = useApp()
 
   const track = player.currentTrackId ? library.tracks[player.currentTrackId] ?? null : null
+  const queueTracks = player.queue.map((id) => library.tracks[id]).filter(Boolean)
 
   return (
     <div className="app-shell">
@@ -49,7 +50,9 @@ export function AppShell() {
 
       <PlayerChrome
         track={track}
+        queueTracks={queueTracks}
         isPlaying={player.isPlaying}
+        shuffle={player.shuffle}
         repeat={player.repeat}
         positionSec={player.positionSec}
         queueCount={player.queue.length}
@@ -58,7 +61,7 @@ export function AppShell() {
         onTogglePlay={togglePlay}
         onPrev={skipPrev}
         onNext={skipNext}
-        onShuffle={shuffleQueue}
+        onToggleShuffle={toggleShuffle}
         onToggleRepeat={toggleRepeat}
         onToggleVideo={toggleVideo}
         onCloseVideo={closeVideo}

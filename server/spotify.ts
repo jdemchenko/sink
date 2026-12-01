@@ -170,8 +170,16 @@ function trackFromApi(item: { track?: SpotifyApiTrack | null }, fallbackArt?: st
   }
 }
 
-function tracksFromEmbedList(entity: EmbedEntity): SourceTrack[] {
-  const art = artwork(entity)
+/**
+ * Embed trackList often only exposes collection-level art.
+ * For playlists we omit shared art so enrichSpotifyTracks can fetch per-track covers.
+ * For albums, shared release art is correct.
+ */
+function tracksFromEmbedList(
+  entity: EmbedEntity,
+  opts?: { sharedArtworkOk?: boolean },
+): SourceTrack[] {
+  const art = opts?.sharedArtworkOk ? artwork(entity) : undefined
   const list = entity.trackList || []
   return list
     .map((t) => {
@@ -233,7 +241,8 @@ async function fetchAllOfficialTracks(
       }>(url, token)
       total = page.total ?? total
       for (const item of page.items || []) {
-        const mapped = trackFromApi(item, fallbackArt)
+        // Playlists: never fall back to playlist cover — wait for per-track album art / enrich.
+        const mapped = trackFromApi(item, undefined)
         if (mapped) tracks.push(mapped)
         if (tracks.length >= PLAYLIST_HARD_CAP) break
       }
@@ -246,6 +255,7 @@ async function fetchAllOfficialTracks(
       }>(url, token)
       total = page.total ?? total
       for (const t of page.items || []) {
+        // Albums: release art is a valid shared fallback.
         const mapped = trackFromApi({ track: t }, fallbackArt)
         if (mapped) tracks.push(mapped)
         if (tracks.length >= PLAYLIST_HARD_CAP) break
@@ -310,8 +320,8 @@ async function mapPool<T, R>(items: T[], concurrency: number, fn: (item: T) => P
   return out
 }
 
-function needsMetadata(track: SourceTrack): boolean {
-  return !track.title?.trim()
+function needsEnrichment(track: SourceTrack): boolean {
+  return !track.title?.trim() || !track.artworkUrl
 }
 
 /** Playlist URIs via spclient — metadata filled later in import steps. */
@@ -347,9 +357,9 @@ async function fetchViaSpclientPlaylist(
   }
 }
 
-/** Fill title/artist/artwork for Spotify source rows that were listed by id only. */
+/** Fill title/artist/artwork for Spotify rows missing meta or per-track cover. */
 export async function enrichSpotifyTracks(tracks: SourceTrack[]): Promise<SourceTrack[]> {
-  const pending = tracks.filter(needsMetadata)
+  const pending = tracks.filter(needsEnrichment)
   if (!pending.length) return tracks
 
   const token = await resolveAccessToken()
@@ -362,11 +372,22 @@ export async function enrichSpotifyTracks(tracks: SourceTrack[]): Promise<Source
   }
 
   return tracks.map((t) => {
-    if (!needsMetadata(t)) return t
-    return byId.get(t.sourceId) || {
+    if (!needsEnrichment(t)) return t
+    const hit = byId.get(t.sourceId)
+    if (!hit) {
+      return {
+        ...t,
+        title: t.title || 'Без названия',
+        artist: t.artist || 'Неизвестный артист',
+      }
+    }
+    return {
       ...t,
-      title: t.title || 'Без названия',
-      artist: t.artist || 'Неизвестный артист',
+      title: hit.title || t.title || 'Без названия',
+      artist: hit.artist || t.artist || 'Неизвестный артист',
+      durationMs: hit.durationMs ?? t.durationMs,
+      artworkUrl: hit.artworkUrl || t.artworkUrl,
+      sourceUrl: hit.sourceUrl || t.sourceUrl,
     }
   })
 }
@@ -438,7 +459,7 @@ export async function fetchSpotifyCollection(
   }
 
   // Embed HTML — Spotify hard-caps playlist trackList around 100.
-  const tracks = tracksFromEmbedList(entity)
+  const tracks = tracksFromEmbedList(entity, { sharedArtworkOk: kind === 'album' })
   if (!tracks.length) throw new Error('В этом плейлисте/альбоме Spotify нет доступных треков.')
   return {
     title: collectionTitle,

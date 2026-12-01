@@ -1,22 +1,31 @@
+import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import { artworkForTrack, CoverThumb } from '../components/CoverThumb'
+import { artworkForTrack, CoverThumb, sharedArtworkUrls } from '../components/CoverThumb'
 import { EmptyState } from '../components/EmptyState'
 import { useApp } from '../lib/AppContext'
 import '../components/ui.css'
 
 export function QueuePage() {
-  const { library, player, playTrack, shuffleQueue } = useApp()
+  const { library, player, playTrack, toggleShuffle } = useApp()
+  // C3: queue page always shows the actual playback order.
   const tracks = player.queue.map((id) => library.tracks[id]).filter(Boolean)
+  const sharedArt = useMemo(() => sharedArtworkUrls(tracks), [tracks])
+  const canToggleShuffle = tracks.length > 1 || player.shuffle
 
   return (
     <div className="page">
       <header className="page__header anim-rise">
         <h1 className="page__title">Очередь</h1>
         <p className="page__lead">Что играет дальше. Если видео не загрузилось, очередь сама не раздувается.</p>
-        {tracks.length > 1 && (
+        {canToggleShuffle && (
           <div style={{ marginTop: '0.5rem' }}>
-            <button type="button" className="btn btn--ghost" onClick={shuffleQueue}>
-              Перемешать
+            <button
+              type="button"
+              className={`btn btn--ghost ${player.shuffle ? 'is-active' : ''}`}
+              onClick={toggleShuffle}
+              aria-pressed={player.shuffle}
+            >
+              {player.shuffle ? 'Перемешивание вкл' : 'Перемешать'}
             </button>
           </div>
         )}
@@ -38,11 +47,11 @@ export function QueuePage() {
                 <button
                   type="button"
                   className="track-row"
-                  onClick={() => track.youtubeId && playTrack(track, player.queue)}
+                  onClick={() => track.youtubeId && playTrack(track, player.orderedQueue.length ? player.orderedQueue : player.queue)}
                   disabled={!track.youtubeId}
                   aria-current={isCurrent ? 'true' : undefined}
                 >
-                  <CoverThumb url={artworkForTrack(track)} />
+                  <CoverThumb url={artworkForTrack(track, sharedArt)} />
                   <span className="track-row__meta">
                     <span className="track-row__title">
                       {isCurrent ? '▶ ' : ''}

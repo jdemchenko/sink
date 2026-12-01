@@ -48,6 +48,12 @@
   background: rgba(255, 255, 255, 0.55);
 }
 
+.btn--ghost.is-active {
+  border-color: var(--teal);
+  color: var(--teal);
+  background: rgba(20, 160, 150, 0.1);
+}
+
 .btn--icon {
   width: 44px;
   height: 44px;

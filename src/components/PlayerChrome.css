@@ -135,6 +135,26 @@
 .player-chrome__now {
   grid-area: now;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.player-chrome__cover {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.player-chrome__cover.has-art {
+  background: #061018;
+}
+
+.player-chrome__now-text {
+  min-width: 0;
   display: grid;
 }
 

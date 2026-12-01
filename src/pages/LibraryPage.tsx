@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { artworkForTrack, CoverThumb } from '../components/CoverThumb'
+import { artworkForTrack, CoverThumb, sharedArtworkUrls } from '../components/CoverThumb'
 import { EmptyState } from '../components/EmptyState'
 import { useApp } from '../lib/AppContext'
 import '../components/ui.css'
@@ -28,14 +28,16 @@ export function LibraryPage() {
         <div className="anim-fade">
           <ul className="list-plain">
             {library.playlists.map((pl) => {
-              const coverTrack = pl.trackIds.map((id) => library.tracks[id]).find((t) => artworkForTrack(t || {}))
+              const plTracks = pl.trackIds.map((id) => library.tracks[id]).filter(Boolean)
+              const sharedArt = sharedArtworkUrls(plTracks)
+              const coverTrack = plTracks.find((t) => artworkForTrack(t, sharedArt))
               return (
               <li key={pl.id}>
                 <div className="playlist-row-wrap">
                   <Link className="playlist-row" to={`/app/library/${pl.id}`}>
                     <CoverThumb
                       className="playlist-row__thumb"
-                      url={coverTrack ? artworkForTrack(coverTrack) : undefined}
+                      url={coverTrack ? artworkForTrack(coverTrack, sharedArt) : undefined}
                     />
                     <span className="playlist-row__meta">
                       <span className="playlist-row__title">{pl.name}</span>

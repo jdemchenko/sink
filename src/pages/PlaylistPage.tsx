@@ -1,5 +1,6 @@
+import { useMemo } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { artworkForTrack, CoverThumb } from '../components/CoverThumb'
+import { artworkForTrack, CoverThumb, sharedArtworkUrls } from '../components/CoverThumb'
 import { EmptyState } from '../components/EmptyState'
 import { useApp } from '../lib/AppContext'
 import type { MatchStatus } from '../lib/types'
@@ -54,6 +55,7 @@ export function PlaylistPage() {
   const embedUnavailable = tracks.filter((t) => t.matchStatus === 'embed_unavailable')
   const unmatched = tracks.filter((t) => t.matchStatus === 'unmatched' || (!t.youtubeId && t.matchStatus !== 'embed_unavailable'))
   const playableQueue = matched.map((t) => t.id)
+  const sharedArt = useMemo(() => sharedArtworkUrls(tracks), [tracks])
   const canPlayInApp = (t: (typeof tracks)[number]) =>
     Boolean(t.youtubeId) && t.matchStatus === 'matched'
   const statsParts = [
@@ -87,13 +89,13 @@ export function PlaylistPage() {
               {importingHere ? `Слушать найденные (${matched.length})` : 'Слушать'}
             </button>
           )}
-          {tracks.length > 1 && (
+          {matched.length > 1 && (
             <button
               type="button"
               className="btn btn--ghost"
-              onClick={() => shufflePlaylist(playlist.id, { play: matched.length > 0 })}
+              onClick={() => shufflePlaylist(playlist.id, { play: true })}
             >
-              Перемешать
+              Слушать вразнобой
             </button>
           )}
           <button
@@ -139,7 +141,7 @@ export function PlaylistPage() {
                   }}
                   disabled={!canPlayInApp(track)}
                 >
-                  <CoverThumb url={artworkForTrack(track)} />
+                  <CoverThumb url={artworkForTrack(track, sharedArt)} />
                   <span className="track-row__meta">
                     <span className="track-row__title">{track.title}</span>
                     <span className="track-row__sub">

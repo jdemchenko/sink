@@ -119,9 +119,9 @@ export async function matchTrackToYoutube(
     youtubeTitle: best.hit.title,
     matchPercent: percent,
     matchStatus: status,
-    matchNote: `Совпадение ${percent}% · «${best.hit.title}»`,
+      matchNote: best.hit.title ? `«${best.hit.title}»` : 'Найден на YouTube',
+    }
   }
-}
 
 function youtubeThumb(videoId: string): string {
   return `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`

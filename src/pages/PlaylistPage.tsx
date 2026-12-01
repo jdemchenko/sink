@@ -11,8 +11,7 @@ function formatDuration(sec: number) {
   return `${m}:${s.toString().padStart(2, '0')}`
 }
 
-function statusLabel(status?: MatchStatus, percent?: number) {
-  if (status === 'matched') return percent != null ? `${percent}%` : 'Найден'
+function statusLabel(status?: MatchStatus) {
   if (status === 'embed_unavailable') return 'Нет видео'
   if (status === 'unmatched') return 'Не найден'
   return ''
@@ -145,12 +144,16 @@ export function PlaylistPage() {
                     <span className="track-row__title">{track.title}</span>
                     <span className="track-row__sub">
                       {track.artist}
-                      {track.matchNote ? ` · ${track.matchNote}` : ''}
+                      {track.matchStatus && track.matchStatus !== 'matched' && track.matchNote
+                        ? ` · ${track.matchNote}`
+                        : ''}
                     </span>
                   </span>
-                  <span className={`track-status track-status--${track.matchStatus || 'unknown'}`}>
-                    {statusLabel(track.matchStatus, track.matchPercent)}
-                  </span>
+                  {statusLabel(track.matchStatus) ? (
+                    <span className={`track-status track-status--${track.matchStatus || 'unknown'}`}>
+                      {statusLabel(track.matchStatus)}
+                    </span>
+                  ) : null}
                   <span className="section-note" style={{ flexShrink: 0 }}>
                     {formatDuration(track.durationSec)}
                   </span>

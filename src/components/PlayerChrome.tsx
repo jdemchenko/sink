@@ -99,10 +99,7 @@ export function PlayerChrome({
             {track ? (
               <>
                 <strong className="player-chrome__title">{track.title}</strong>
-                <span className="player-chrome__artist">
-                  {track.artist}
-                  {track.matchPercent != null ? ` · ${track.matchPercent}%` : ''}
-                </span>
+                <span className="player-chrome__artist">{track.artist}</span>
               </>
             ) : (
               <>

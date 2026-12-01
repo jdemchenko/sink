@@ -59,7 +59,7 @@ export function QueuePage() {
                     </span>
                     <span className="track-row__sub">
                       {track.artist}
-                      {track.matchStatus === 'embed_unavailable' ? ' · видео недоступно' : ''}
+                      {track.matchStatus === 'unmatched' ? ' · нет на YouTube' : ''}
                     </span>
                   </span>
                 </button>

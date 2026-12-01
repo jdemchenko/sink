@@ -13,7 +13,8 @@ function formatDuration(sec: number) {
 }
 
 function statusLabel(status?: MatchStatus) {
-  if (status === 'embed_unavailable') return 'Нет видео'
+  // Legacy stamp only — runtime embed fails no longer set this; still playable with youtubeId.
+  if (status === 'embed_unavailable') return 'Повторить'
   if (status === 'unmatched') return 'Не найден'
   return ''
 }
@@ -51,16 +52,20 @@ export function PlaylistPage() {
   }
 
   const tracks = playlist.trackIds.map((tid) => library.tracks[tid]).filter(Boolean)
-  const matched = tracks.filter((t) => t.matchStatus === 'matched' && t.youtubeId)
-  const embedUnavailable = tracks.filter((t) => t.matchStatus === 'embed_unavailable')
-  const unmatched = tracks.filter((t) => t.matchStatus === 'unmatched' || (!t.youtubeId && t.matchStatus !== 'embed_unavailable'))
+  // Embed failures are device-local — treat youtubeId tracks as playable even if a
+  // prior session stamped embed_unavailable (bot-check / cookies variance).
+  const matched = tracks.filter(
+    (t) => t.youtubeId && (t.matchStatus === 'matched' || t.matchStatus === 'embed_unavailable'),
+  )
+  const unmatched = tracks.filter(
+    (t) => t.matchStatus === 'unmatched' || (!t.youtubeId && t.matchStatus !== 'embed_unavailable'),
+  )
   const playableQueue = matched.map((t) => t.id)
   const sharedArt = useMemo(() => sharedArtworkUrls(tracks), [tracks])
   const canPlayInApp = (t: (typeof tracks)[number]) =>
-    Boolean(t.youtubeId) && t.matchStatus === 'matched'
+    Boolean(t.youtubeId) && t.matchStatus !== 'unmatched'
   const statsParts = [
     `На YouTube: ${matched.length}`,
-    embedUnavailable.length ? `видео недоступно: ${embedUnavailable.length}` : null,
     `без совпадения: ${unmatched.length}`,
   ].filter(Boolean)
 
@@ -160,7 +165,7 @@ export function PlaylistPage() {
                     {formatDuration(track.durationSec)}
                   </span>
                 </button>
-                {track.youtubeId && track.matchStatus === 'embed_unavailable' && (
+                {track.youtubeId && (
                   <a
                     className="btn btn--ghost track-row__remove"
                     href={`https://www.youtube.com/watch?v=${track.youtubeId}`}

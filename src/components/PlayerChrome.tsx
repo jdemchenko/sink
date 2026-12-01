@@ -1,4 +1,5 @@
 import type { Track } from '../lib/types'
+import { YoutubePlayer } from './YoutubePlayer'
 import './PlayerChrome.css'
 
 type Props = {
@@ -8,6 +9,7 @@ type Props = {
   positionSec: number
   queueCount: number
   videoOpen: boolean
+  embedError: string | null
   onTogglePlay: () => void
   onPrev: () => void
   onNext: () => void
@@ -15,6 +17,7 @@ type Props = {
   onToggleVideo: () => void
   onCloseVideo: () => void
   onOpenQueue: () => void
+  onClearError: () => void
 }
 
 function formatTime(sec: number) {
@@ -30,6 +33,7 @@ export function PlayerChrome({
   positionSec,
   queueCount,
   videoOpen,
+  embedError,
   onTogglePlay,
   onPrev,
   onNext,
@@ -37,9 +41,11 @@ export function PlayerChrome({
   onToggleVideo,
   onCloseVideo,
   onOpenQueue,
+  onClearError,
 }: Props) {
   const duration = track?.durationSec ?? 0
   const progress = duration ? Math.min(100, (positionSec / duration) * 100) : 0
+  const canPlay = Boolean(track?.youtubeId)
 
   return (
     <>
@@ -53,26 +59,51 @@ export function PlayerChrome({
               </button>
             </div>
             <div className="video-sheet__frame">
-              <div className="video-sheet__placeholder">
-                <p>Плеер YouTube появится здесь в следующей фазе.</p>
-                <p className="section-note">Сейчас видео не перекрывает кнопки управления.</p>
-              </div>
+              {canPlay ? (
+                <div className="video-sheet__placeholder">
+                  <p>Видео играет ниже. На мобиле оно не перекрывает кнопки управления.</p>
+                </div>
+              ) : (
+                <div className="video-sheet__placeholder">
+                  <p>Для этого трека нет видео YouTube.</p>
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
+
+      {/* Single IFrame instance — docked above player chrome, not covering controls */}
+      <div
+        className={`yt-dock ${videoOpen && canPlay ? 'is-open' : ''}`}
+        aria-hidden={!videoOpen || !canPlay}
+      >
+        <YoutubePlayer />
+      </div>
 
       <footer className="player-chrome" aria-label="Плеер">
         <div className="player-chrome__progress" aria-hidden="true">
           <div className="player-chrome__progress-fill" style={{ width: `${progress}%` }} />
         </div>
 
+        {embedError && (
+          <div className="player-chrome__error" role="status">
+            <span>{embedError}</span>
+            <button type="button" onClick={onClearError}>
+              Понятно
+            </button>
+          </div>
+        )}
+
         <div className="player-chrome__inner">
           <div className="player-chrome__now">
             {track ? (
               <>
                 <strong className="player-chrome__title">{track.title}</strong>
-                <span className="player-chrome__artist">{track.artist}</span>
+                <span className="player-chrome__artist">
+                  {track.artist}
+                  {track.matchPercent != null ? ` · ${track.matchPercent}%` : ''}
+                </span>
               </>
             ) : (
               <>
@@ -91,7 +122,7 @@ export function PlayerChrome({
               className="btn btn--icon btn--play"
               onClick={onTogglePlay}
               aria-label={isPlaying ? 'Пауза' : 'Играть'}
-              disabled={!track}
+              disabled={!canPlay}
             >
               {isPlaying ? <PauseIcon /> : <PlayIcon />}
             </button>
@@ -121,7 +152,7 @@ export function PlayerChrome({
               className={`btn btn--icon player-chrome__ctrl ${videoOpen ? 'is-active' : ''}`}
               onClick={onToggleVideo}
               aria-label={videoOpen ? 'Скрыть видео' : 'Показать видео'}
-              disabled={!track}
+              disabled={!canPlay}
             >
               <VideoIcon />
             </button>

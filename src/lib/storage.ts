@@ -15,6 +15,8 @@ export const defaultPlayer = (): PlayerState => ({
   positionSec: 0,
   repeat: false,
   videoOpen: false,
+  embedError: null,
+  skipFailures: 0,
 })
 
 export function loadLibrary(): LibraryState {
@@ -39,55 +41,85 @@ export function loadPlayer(): PlayerState {
   try {
     const raw = localStorage.getItem(PLAYER_KEY)
     if (!raw) return defaultPlayer()
-    return { ...defaultPlayer(), ...(JSON.parse(raw) as PlayerState), isPlaying: false }
+    return {
+      ...defaultPlayer(),
+      ...(JSON.parse(raw) as PlayerState),
+      isPlaying: false,
+      embedError: null,
+      skipFailures: 0,
+    }
   } catch {
     return defaultPlayer()
   }
 }
 
 export function savePlayer(state: PlayerState): void {
-  localStorage.setItem(PLAYER_KEY, JSON.stringify(state))
+  localStorage.setItem(
+    PLAYER_KEY,
+    JSON.stringify({
+      currentTrackId: state.currentTrackId,
+      queue: state.queue,
+      positionSec: state.positionSec,
+      repeat: state.repeat,
+      videoOpen: false,
+      isPlaying: false,
+      embedError: null,
+      skipFailures: 0,
+    }),
+  )
 }
 
-/** Demo guest data for chrome demos — optional seed. */
+/** Secondary demo catalog for chrome — not equal weight to URL import. */
 export function seedDemoLibrary(): LibraryState {
   const tracks = {
-    t1: {
-      id: 't1',
+    'demo-t1': {
+      id: 'demo-t1',
       title: 'Утренний свет',
       artist: 'Demo Artist',
       durationSec: 214,
-      matchPercent: 88,
+      youtubeId: '5qap5aO4i9A',
+      matchPercent: 100,
+      matchStatus: 'matched' as const,
+      matchNote: 'Демо',
+      platform: 'demo' as const,
     },
-    t2: {
-      id: 't2',
+    'demo-t2': {
+      id: 'demo-t2',
       title: 'Тихая комната',
       artist: 'Demo Artist',
       durationSec: 186,
-      matchPercent: 74,
+      youtubeId: 'DWcJFNfaw9c',
+      matchPercent: 100,
+      matchStatus: 'matched' as const,
+      matchNote: 'Демо',
+      platform: 'demo' as const,
     },
-    t3: {
-      id: 't3',
+    'demo-t3': {
+      id: 'demo-t3',
       title: 'Город ночью',
       artist: 'Другой артист',
       durationSec: 241,
-      matchPercent: 91,
+      matchStatus: 'unmatched' as const,
+      matchNote: 'В демо без видео',
+      platform: 'demo' as const,
     },
   }
   return {
     playlists: [
       {
-        id: 'pl-focus',
-        name: 'Фокус',
-        description: 'Демо-плейлист для проверки оболочки',
-        trackIds: ['t1', 't2'],
+        id: 'pl-demo-focus',
+        name: 'Фокус (демо)',
+        description: 'Небольшой демо-набор, чтобы посмотреть оболочку',
+        trackIds: ['demo-t1', 'demo-t2'],
         createdAt: new Date().toISOString(),
+        platform: 'demo',
       },
       {
-        id: 'pl-liked',
-        name: 'Понравившиеся',
-        trackIds: ['t3'],
+        id: 'pl-demo-liked',
+        name: 'Понравившиеся (демо)',
+        trackIds: ['demo-t3'],
         createdAt: new Date().toISOString(),
+        platform: 'demo',
       },
     ],
     tracks,

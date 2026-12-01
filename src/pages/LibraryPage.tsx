@@ -4,20 +4,20 @@ import { useApp } from '../lib/AppContext'
 import '../components/ui.css'
 
 export function LibraryPage() {
-  const { library, loadDemo, clearLibrary } = useApp()
+  const { library, loadDemo, clearLibrary, deletePlaylist } = useApp()
   const isEmpty = library.playlists.length === 0
 
   return (
     <div className="page">
       <header className="page__header anim-rise">
         <h1 className="page__title">Библиотека</h1>
-        <p className="page__lead">Твои плейлисты из импорта. Без входа они хранятся в этом браузере.</p>
+        <p className="page__lead">Плейлисты из импорта. Без входа они хранятся в этом браузере.</p>
       </header>
 
       {isEmpty ? (
         <EmptyState
           title="Пока пусто"
-          text="Вставь ссылку Spotify или Яндекс — и здесь появится первый плейлист. Можно загрузить демо, чтобы посмотреть оболочку."
+          text="Вставь ссылку Spotify или Яндекс — здесь появится первый плейлист. Демо можно загрузить отдельно, это не замена импорту."
           actionLabel="Перейти к импорту"
           actionTo="/app/import"
           secondaryLabel="Загрузить демо"
@@ -28,25 +28,39 @@ export function LibraryPage() {
           <ul className="list-plain">
             {library.playlists.map((pl) => (
               <li key={pl.id}>
-                <Link className="playlist-row" to={`/app/library/${pl.id}`}>
-                  <span className="playlist-row__thumb" aria-hidden="true" />
-                  <span className="playlist-row__meta">
-                    <span className="playlist-row__title">{pl.name}</span>
-                    <span className="playlist-row__sub">
-                      {pl.trackIds.length}{' '}
-                      {pl.trackIds.length === 1 ? 'трек' : pl.trackIds.length < 5 ? 'трека' : 'треков'}
+                <div className="playlist-row-wrap">
+                  <Link className="playlist-row" to={`/app/library/${pl.id}`}>
+                    <span className="playlist-row__thumb" aria-hidden="true" />
+                    <span className="playlist-row__meta">
+                      <span className="playlist-row__title">{pl.name}</span>
+                      <span className="playlist-row__sub">
+                        {pl.trackIds.length}{' '}
+                        {pl.trackIds.length === 1 ? 'трек' : pl.trackIds.length < 5 ? 'трека' : 'треков'}
+                        {pl.platform ? ` · ${pl.platform}` : ''}
+                      </span>
                     </span>
-                  </span>
-                </Link>
+                  </Link>
+                  <button
+                    type="button"
+                    className="btn btn--ghost playlist-row__delete"
+                    aria-label={`Удалить ${pl.name}`}
+                    onClick={() => deletePlaylist(pl.id)}
+                  >
+                    Удалить
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
           <div style={{ marginTop: '1.25rem', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <Link className="btn btn--primary" to="/app/import">
-              Добавить ещё
+              Импортировать ещё
             </Link>
+            <button type="button" className="btn btn--ghost" onClick={loadDemo}>
+              Демо
+            </button>
             <button type="button" className="btn btn--ghost" onClick={clearLibrary}>
-              Очистить
+              Очистить всё
             </button>
           </div>
         </div>

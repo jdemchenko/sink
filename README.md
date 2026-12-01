@@ -1,8 +1,6 @@
 # Синк
 
-Веб-оболочка переноса музыки: ссылка Spotify / Яндекс → плейлист на YouTube.
-
-Фаза A — каркас UI (роуты, герой, импорт/библиотека, плеер). Без реального импорта и Telegram.
+Веб-сервис: ссылка Spotify / Яндекс / плейлист YouTube → match на YouTube → библиотека + плеер.
 
 ## Запуск
 
@@ -12,23 +10,36 @@ npm install
 npm run dev
 ```
 
-Открой URL из терминала (обычно `http://localhost:5173`).
+Откроется UI на `http://127.0.0.1:5173`, API на `http://127.0.0.1:8787` (прокси `/api` через Vite).
+
+Отдельно:
+
+```bash
+npm run dev:api   # Express API
+npm run dev:web   # Vite UI
+```
 
 ## Скрипты
 
 | Команда | Назначение |
 |---|---|
-| `npm run dev` | Dev-сервер Vite |
-| `npm run build` | Production-сборка |
-| `npm run preview` | Превью сборки |
+| `npm run dev` | API + UI вместе |
+| `npm run build` | Production-сборка UI |
+| `npm run preview` | Превью UI-сборки |
 
-## Маршруты
+## Маршруты UI
 
-- `/` — лендинг-герой
-- `/app` → `/app/import`
-- `/app/import` — форма импорта
-- `/app/library` — плейлисты
-- `/app/library/:id` — треки
+- `/` — лендинг
+- `/app/import` — импорт по ссылке + прогресс
+- `/app/library`, `/app/library/:id` — библиотека
 - `/app/queue` — очередь
-- `/login` — заглушка Telegram
-- `/privacy` — черновик политики
+- `/login`, `/privacy` — заглушки (Telegram — фаза C)
+
+## API
+
+- `GET /api/health`
+- `POST /api/import/validate` `{ url }`
+- `POST /api/import/url` `{ url, playlistName? }` → job
+- `GET /api/import/jobs/:id`
+
+Гостевая библиотека — в `localStorage`. Telegram и publish — следующие фазы.

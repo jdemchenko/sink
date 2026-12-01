@@ -1,6 +1,7 @@
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { EmptyState } from '../components/EmptyState'
 import { useApp } from '../lib/AppContext'
+import type { MatchStatus } from '../lib/types'
 import '../components/ui.css'
 
 function formatDuration(sec: number) {
@@ -9,9 +10,17 @@ function formatDuration(sec: number) {
   return `${m}:${s.toString().padStart(2, '0')}`
 }
 
+function statusLabel(status?: MatchStatus, percent?: number) {
+  if (status === 'matched') return percent != null ? `${percent}%` : 'Найден'
+  if (status === 'embed_unavailable') return 'Без эмбеда'
+  if (status === 'unmatched') return 'Не найден'
+  return ''
+}
+
 export function PlaylistPage() {
   const { id = '' } = useParams()
-  const { library, getPlaylist, playTrack } = useApp()
+  const navigate = useNavigate()
+  const { library, getPlaylist, playTrack, renamePlaylist, deletePlaylist, removeTrackFromPlaylist } = useApp()
   const playlist = getPlaylist(id)
 
   if (!playlist) {
@@ -28,6 +37,8 @@ export function PlaylistPage() {
   }
 
   const tracks = playlist.trackIds.map((tid) => library.tracks[tid]).filter(Boolean)
+  const matched = tracks.filter((t) => t.matchStatus === 'matched' && t.youtubeId)
+  const playableQueue = matched.map((t) => t.id)
 
   return (
     <div className="page">
@@ -37,16 +48,41 @@ export function PlaylistPage() {
         </p>
         <h1 className="page__title">{playlist.name}</h1>
         {playlist.description && <p className="page__lead">{playlist.description}</p>}
-        {tracks.length > 0 && (
+        <p className="section-note">
+          На YouTube: {matched.length} · без совпадения:{' '}
+          {tracks.filter((t) => t.matchStatus === 'unmatched').length}
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.5rem' }}>
+          {matched.length > 0 && (
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => playTrack(matched[0], playableQueue)}
+            >
+              Слушать
+            </button>
+          )}
           <button
             type="button"
-            className="btn btn--primary"
-            style={{ marginTop: '0.5rem' }}
-            onClick={() => playTrack(tracks[0], playlist.trackIds)}
+            className="btn btn--ghost"
+            onClick={() => {
+              const name = window.prompt('Новое название', playlist.name)
+              if (name?.trim()) renamePlaylist(playlist.id, name.trim())
+            }}
           >
-            Слушать
+            Переименовать
           </button>
-        )}
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={() => {
+              deletePlaylist(playlist.id)
+              navigate('/app/library')
+            }}
+          >
+            Удалить
+          </button>
+        </div>
       </header>
 
       {tracks.length === 0 ? (
@@ -60,20 +96,39 @@ export function PlaylistPage() {
         <ul className="list-plain anim-fade">
           {tracks.map((track) => (
             <li key={track.id}>
-              <button
-                type="button"
-                className="track-row"
-                onClick={() => playTrack(track, playlist.trackIds)}
-              >
-                <span className="track-row__thumb" aria-hidden="true" />
-                <span className="track-row__meta">
-                  <span className="track-row__title">{track.title}</span>
-                  <span className="track-row__sub">{track.artist}</span>
-                </span>
-                <span className="section-note" style={{ flexShrink: 0 }}>
-                  {formatDuration(track.durationSec)}
-                </span>
-              </button>
+              <div className="track-row-wrap">
+                <button
+                  type="button"
+                  className="track-row"
+                  onClick={() => {
+                    if (track.youtubeId) playTrack(track, playableQueue)
+                  }}
+                  disabled={!track.youtubeId}
+                >
+                  <span className="track-row__thumb" aria-hidden="true" />
+                  <span className="track-row__meta">
+                    <span className="track-row__title">{track.title}</span>
+                    <span className="track-row__sub">
+                      {track.artist}
+                      {track.matchNote ? ` · ${track.matchNote}` : ''}
+                    </span>
+                  </span>
+                  <span className={`track-status track-status--${track.matchStatus || 'unknown'}`}>
+                    {statusLabel(track.matchStatus, track.matchPercent)}
+                  </span>
+                  <span className="section-note" style={{ flexShrink: 0 }}>
+                    {formatDuration(track.durationSec)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--ghost track-row__remove"
+                  aria-label="Убрать трек"
+                  onClick={() => removeTrackFromPlaylist(playlist.id, track.id)}
+                >
+                  ✕
+                </button>
+              </div>
             </li>
           ))}
         </ul>

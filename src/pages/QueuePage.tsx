@@ -11,7 +11,7 @@ export function QueuePage() {
     <div className="page">
       <header className="page__header anim-rise">
         <h1 className="page__title">Очередь</h1>
-        <p className="page__lead">Что играет дальше. На телефоне удобно открывать этот экран вместо огромной панели.</p>
+        <p className="page__lead">Что играет дальше. При ошибке эмбеда очередь не раздувается похожими.</p>
       </header>
 
       {tracks.length === 0 ? (
@@ -30,7 +30,8 @@ export function QueuePage() {
                 <button
                   type="button"
                   className="track-row"
-                  onClick={() => playTrack(track, player.queue)}
+                  onClick={() => track.youtubeId && playTrack(track, player.queue)}
+                  disabled={!track.youtubeId}
                   aria-current={isCurrent ? 'true' : undefined}
                 >
                   <span className="track-row__thumb" aria-hidden="true" />
@@ -39,7 +40,10 @@ export function QueuePage() {
                       {isCurrent ? '▶ ' : ''}
                       {track.title}
                     </span>
-                    <span className="track-row__sub">{track.artist}</span>
+                    <span className="track-row__sub">
+                      {track.artist}
+                      {track.matchStatus === 'embed_unavailable' ? ' · эмбед недоступен' : ''}
+                    </span>
                   </span>
                 </button>
               </li>

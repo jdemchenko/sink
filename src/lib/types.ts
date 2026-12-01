@@ -1,10 +1,18 @@
+export type MatchStatus = 'matched' | 'unmatched' | 'embed_unavailable'
+
 export type Track = {
   id: string
   title: string
   artist: string
   durationSec: number
   youtubeId?: string
+  youtubeTitle?: string
   matchPercent?: number
+  matchStatus?: MatchStatus
+  matchNote?: string
+  artworkUrl?: string
+  sourceUrl?: string
+  platform?: 'spotify' | 'yandex' | 'youtube' | 'demo'
 }
 
 export type Playlist = {
@@ -13,6 +21,8 @@ export type Playlist = {
   description?: string
   trackIds: string[]
   createdAt: string
+  sourceUrl?: string
+  platform?: string
 }
 
 export type LibraryState = {
@@ -27,4 +37,36 @@ export type PlayerState = {
   positionSec: number
   repeat: boolean
   videoOpen: boolean
+  embedError: string | null
+  skipFailures: number
+}
+
+export type ImportJobClient = {
+  id: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed'
+  platform: string
+  sourceUrl: string
+  playlistName: string
+  message: string
+  total: number
+  processed: number
+  matched: number
+  unmatched: number
+  playlistId?: string
+  error?: string
+  tracks: Array<{
+    id: string
+    title: string
+    artist: string
+    durationSec: number
+    artworkUrl?: string
+    sourceUrl?: string
+    platform: 'spotify' | 'yandex' | 'youtube'
+    externalId: string
+    youtubeVideoId?: string
+    youtubeTitle?: string
+    matchPercent?: number
+    matchStatus: MatchStatus
+    matchNote: string
+  }>
 }

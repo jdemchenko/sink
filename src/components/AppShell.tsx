@@ -17,6 +17,7 @@ export function AppShell() {
     closeVideo,
     skipNext,
     skipPrev,
+    clearEmbedError,
   } = useApp()
 
   const track = player.currentTrackId ? library.tracks[player.currentTrackId] ?? null : null
@@ -49,6 +50,7 @@ export function AppShell() {
         positionSec={player.positionSec}
         queueCount={player.queue.length}
         videoOpen={player.videoOpen}
+        embedError={player.embedError}
         onTogglePlay={togglePlay}
         onPrev={skipPrev}
         onNext={skipNext}
@@ -56,6 +58,7 @@ export function AppShell() {
         onToggleVideo={toggleVideo}
         onCloseVideo={closeVideo}
         onOpenQueue={() => navigate('/app/queue')}
+        onClearError={clearEmbedError}
       />
       <MobileTabBar />
     </div>

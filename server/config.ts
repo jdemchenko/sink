@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto'
+
 export type AuthConfig = {
   configured: boolean
   botToken: string | null
@@ -19,8 +21,15 @@ function readEnv(name: string): string | null {
 /** Public Login Widget username (not a secret). Overridable via TELEGRAM_BOT_USERNAME. */
 const DEFAULT_BOT_USERNAME = 'SinkMusicTgBot'
 
-/** Local-only fallback. Never used when NODE_ENV=production. */
-const DEV_SESSION_SECRET = 'sink-dev-session-secret-not-for-prod'
+/** Ephemeral local-only secret for a single process (never a fixed shipped credential). */
+let localSessionSecret: string | null = null
+
+function localDevSessionSecret(): string {
+  if (!localSessionSecret) {
+    localSessionSecret = randomBytes(32).toString('hex')
+  }
+  return localSessionSecret
+}
 
 let warnedMissingSessionSecret = false
 
@@ -47,7 +56,7 @@ export function getAuthConfig(): AuthConfig {
         )
       }
     } else {
-      sessionSecret = DEV_SESSION_SECRET
+      sessionSecret = localDevSessionSecret()
     }
   }
 

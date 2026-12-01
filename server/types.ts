@@ -3,7 +3,7 @@ export type SourcePlatform = 'spotify' | 'yandex' | 'youtube'
 export type ParsedSource =
   | { platform: 'spotify'; kind: 'track' | 'playlist' | 'album'; id: string; url: string }
   | { platform: 'yandex'; kind: 'track'; albumId: string; trackId: string; url: string }
-  | { platform: 'youtube'; kind: 'playlist'; id: string; url: string }
+  | { platform: 'youtube'; kind: 'playlist' | 'video'; id: string; url: string }
 
 export type SourceTrack = {
   sourceId: string

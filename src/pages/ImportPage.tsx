@@ -33,7 +33,7 @@ export function ImportPage() {
     e.preventDefault()
     setError(null)
     if (!url.trim()) {
-      setError('Вставь публичную ссылку Spotify, Яндекс Музыки или плейлист YouTube.')
+      setError('Вставь публичную ссылку Spotify, Яндекс Музыки или YouTube (трек или плейлист).')
       return
     }
     try {
@@ -60,19 +60,20 @@ export function ImportPage() {
       <header className="page__header anim-rise">
         <h1 className="page__title">Импорт</h1>
         <p className="page__lead">
-          Вставь публичную ссылку на трек, альбом или плейлист — найдём эти песни на YouTube.
-          Уже найденные можно слушать, пока остальные ещё подтягиваются.
+          Вставь публичную ссылку на трек, альбом или плейлист Spotify / Яндекс, либо видео или
+          плейлист YouTube — найдём песни для прослушивания. Уже найденные можно слушать, пока
+          остальные ещё подтягиваются.
         </p>
       </header>
 
       <form className="import-form anim-rise-delay-1" onSubmit={onSubmit}>
         <label className="field">
-          <span className="field__label">Ссылка Spotify, Яндекс или YouTube-плейлист</span>
+          <span className="field__label">Ссылка Spotify, Яндекс или YouTube</span>
           <input
             className="field__input"
             type="url"
             inputMode="url"
-            placeholder="Ссылка на трек или плейлист"
+            placeholder="Трек, альбом, плейлист или видео YouTube"
             value={url}
             onChange={(e) => {
               setUrl(e.target.value)
@@ -186,7 +187,7 @@ export function ImportPage() {
       <section className="import-aside anim-rise-delay-2" aria-label="Подсказка">
         <h2 className="import-aside__title">Как это работает</h2>
         <ol className="import-aside__steps">
-          <li>Скопируй публичную ссылку Spotify / Яндекс или плейлист YouTube.</li>
+          <li>Скопируй публичную ссылку Spotify / Яндекс или YouTube (трек или плейлист).</li>
           <li>Вставь сюда — без входа в чужие аккаунты.</li>
           <li>Слушай уже найденные треки, пока остальные ещё ищутся.</li>
         </ol>

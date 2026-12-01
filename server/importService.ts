@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { createJob, getJob, updateJob } from './jobs.ts'
 import { matchTrackToYoutube } from './match.ts'
-import { parseSourceUrl } from './parseUrl.ts'
+import { parseSourceUrl, resolveSourceUrl } from './parseUrl.ts'
 import { enrichSpotifyTracks, fetchSpotifyCollection } from './spotify.ts'
 import type { ImportJob, MatchedTrack, SourceTrack } from './types.ts'
 import { fetchYandexTrack } from './yandex.ts'
-import { fetchYoutubePlaylist } from './youtube.ts'
+import { fetchYoutubePlaylist, fetchYoutubeVideo } from './youtube.ts'
 
 const BATCH = 8
 /** Hard cap so one public import cannot exhaust match/search budget. */
@@ -27,7 +27,8 @@ async function loadSourceTracks(url: string): Promise<{
   truncatedFrom?: number
   embedCapped?: boolean
 }> {
-  const parsed = parseSourceUrl(url)
+  const resolved = await resolveSourceUrl(url)
+  const parsed = parseSourceUrl(resolved)
   if (parsed.platform === 'spotify') {
     const data = await fetchSpotifyCollection(parsed.kind, parsed.id)
     return {
@@ -42,6 +43,10 @@ async function loadSourceTracks(url: string): Promise<{
   if (parsed.platform === 'yandex') {
     const data = await fetchYandexTrack(parsed.albumId, parsed.trackId)
     return { platform: 'yandex', title: data.title, tracks: data.tracks, sourceUrl: parsed.url }
+  }
+  if (parsed.kind === 'video') {
+    const data = await fetchYoutubeVideo(parsed.id)
+    return { platform: 'youtube', title: data.title, tracks: data.tracks, sourceUrl: parsed.url }
   }
   const data = await fetchYoutubePlaylist(parsed.id)
   return { platform: 'youtube', title: data.title, tracks: data.tracks, sourceUrl: parsed.url }
@@ -62,7 +67,7 @@ export async function startImport(input: {
   playlistName?: string
 }): Promise<ImportJob> {
   const url = input.url.trim()
-  parseSourceUrl(url)
+  parseSourceUrl(await resolveSourceUrl(url))
 
   const createdAt = new Date().toISOString()
   const id = jobId()

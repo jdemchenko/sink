@@ -1,6 +1,6 @@
 import type { ParsedSource } from './types.ts'
 
-const SPOTIFY_HOSTS = new Set(['open.spotify.com', 'spotify.link', 'www.spotify.com'])
+const SPOTIFY_HOSTS = new Set(['open.spotify.com', 'spotify.link', 'www.spotify.com', 'spotify.app.link'])
 const YANDEX_HOSTS = new Set(['music.yandex.ru', 'music.yandex.com', 'music.yandex.by', 'music.yandex.kz'])
 const YOUTUBE_HOSTS = new Set(['www.youtube.com', 'youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
 
@@ -20,11 +20,51 @@ function cleanUrl(raw: string): URL {
   return url
 }
 
-function rejectRickroll(url: URL) {
-  const id = url.searchParams.get('v') || url.pathname.split('/').pop() || ''
+function rejectRickroll(url: URL, videoId?: string) {
+  const id = videoId || url.searchParams.get('v') || url.pathname.split('/').pop() || ''
   if (id === 'dQw4w9WgXcQ') {
     throw new Error('Это служебная ссылка-заглушка. Вставь настоящий трек или плейлист.')
   }
+}
+
+function youtubeVideoId(url: URL): string | null {
+  const host = url.hostname.toLowerCase()
+  if (host === 'youtu.be') {
+    const id = url.pathname.split('/').filter(Boolean)[0] || ''
+    return /^[\w-]{11}$/.test(id) ? id : null
+  }
+  const v = url.searchParams.get('v')
+  if (v && /^[\w-]{11}$/.test(v)) return v
+  const path = url.pathname.match(/\/(?:shorts|embed|live|v)\/([\w-]{11})/)
+  return path?.[1] || null
+}
+
+function isYoutubePlaylistId(list: string): boolean {
+  return /^[\w-]{10,}$/.test(list) && !list.startsWith('RD') && list !== 'WL' && list !== 'LL'
+}
+
+/** Follow Spotify share short-links (spotify.link / app.link) to open.spotify.com. */
+export async function resolveSourceUrl(raw: string): Promise<string> {
+  const url = cleanUrl(raw)
+  const host = url.hostname.toLowerCase()
+  if (!host.includes('spotify.link') && host !== 'spotify.app.link') {
+    return url.toString()
+  }
+  try {
+    const res = await fetch(url.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        'user-agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+        accept: 'text/html',
+      },
+    })
+    if (res.url && /spotify\.com/i.test(res.url)) return res.url
+  } catch {
+    /* fall through */
+  }
+  throw new Error('Не удалось раскрыть короткую ссылку Spotify. Открой её в браузере и скопируй полный адрес.')
 }
 
 export function parseSourceUrl(raw: string): ParsedSource {
@@ -32,7 +72,15 @@ export function parseSourceUrl(raw: string): ParsedSource {
   const host = url.hostname.toLowerCase().replace(/^www\./, '')
   const hostFull = url.hostname.toLowerCase()
 
-  if (SPOTIFY_HOSTS.has(hostFull) || host === 'open.spotify.com' || host.endsWith('spotify.com')) {
+  if (
+    SPOTIFY_HOSTS.has(hostFull) ||
+    host === 'open.spotify.com' ||
+    host.endsWith('spotify.com') ||
+    host.includes('spotify.link')
+  ) {
+    if (host.includes('spotify.link') || hostFull === 'spotify.app.link') {
+      throw new Error('Короткую ссылку Spotify нужно раскрыть на сервере — попробуй ещё раз.')
+    }
     // /track/{id} /playlist/{id} /album/{id} (ignore international prefix /intl-xx/)
     const path = url.pathname.replace(/\/intl-[a-z]{2}\//i, '/')
     const m = path.match(/\/(track|playlist|album)\/([a-zA-Z0-9]{10,32})/)
@@ -67,9 +115,9 @@ export function parseSourceUrl(raw: string): ParsedSource {
   }
 
   if (YOUTUBE_HOSTS.has(hostFull) || host.endsWith('youtube.com') || host === 'youtu.be') {
-    rejectRickroll(url)
     const list = url.searchParams.get('list')
-    if (list && /^[\w-]{10,}$/.test(list) && !list.startsWith('RD') && list !== 'WL' && list !== 'LL') {
+    // Prefer explicit playlist URLs; watch?v=…&list=… still imports the playlist when list= is a real one.
+    if (list && isYoutubePlaylistId(list)) {
       return {
         platform: 'youtube',
         kind: 'playlist',
@@ -77,17 +125,20 @@ export function parseSourceUrl(raw: string): ParsedSource {
         url: `https://www.youtube.com/playlist?list=${list}`,
       }
     }
-    const pathList = url.pathname.match(/\/playlist\/?$/)
-    if (pathList && list) {
+
+    const videoId = youtubeVideoId(url)
+    if (videoId) {
+      rejectRickroll(url, videoId)
       return {
         platform: 'youtube',
-        kind: 'playlist',
-        id: list,
-        url: `https://www.youtube.com/playlist?list=${list}`,
+        kind: 'video',
+        id: videoId,
+        url: `https://www.youtube.com/watch?v=${videoId}`,
       }
     }
-    throw new Error('Для YouTube сейчас поддерживается импорт плейлиста (ссылка с list=…).')
+
+    throw new Error('Для YouTube нужна ссылка на видео (watch/youtu.be) или плейлист (list=…).')
   }
 
-  throw new Error('Поддерживаются ссылки Spotify, Яндекс Музыки и плейлистов YouTube.')
+  throw new Error('Поддерживаются ссылки Spotify, Яндекс Музыки и YouTube (трек или плейлист).')
 }

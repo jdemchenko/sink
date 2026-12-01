@@ -64,7 +64,7 @@ export async function matchTrackToYoutube(
   track: SourceTrack,
   platform: SourcePlatform,
 ): Promise<MatchedTrack> {
-  // YouTube playlist items are already YouTube videos
+  // YouTube playlist / single-video items are already YouTube videos
   if (platform === 'youtube') {
     return {
       id: `yt-${track.sourceId}`,
@@ -79,7 +79,7 @@ export async function matchTrackToYoutube(
       youtubeTitle: track.title,
       matchPercent: 100,
       matchStatus: 'matched',
-      matchNote: 'Видео из плейлиста YouTube',
+      matchNote: 'Видео YouTube',
     }
   }
 

@@ -67,6 +67,68 @@ function walk(node: unknown, visit: (obj: any) => void) {
   for (const value of Object.values(obj)) walk(value, visit)
 }
 
+export async function fetchYoutubeVideo(videoId: string): Promise<{
+  title: string
+  tracks: Array<{ sourceId: string; title: string; artist: string; durationMs?: number; sourceUrl?: string }>
+}> {
+  const watchUrl = `https://www.youtube.com/watch?v=${videoId}`
+  try {
+    const oembed = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(watchUrl)}&format=json`,
+      { headers: { 'user-agent': UA, accept: 'application/json' } },
+    )
+    if (oembed.ok) {
+      const data = (await oembed.json()) as { title?: string; author_name?: string }
+      const title = data.title?.trim() || 'Видео YouTube'
+      return {
+        title,
+        tracks: [
+          {
+            sourceId: videoId,
+            title,
+            artist: data.author_name?.trim() || 'YouTube',
+            sourceUrl: watchUrl,
+          },
+        ],
+      }
+    }
+  } catch {
+    /* fall through to player */
+  }
+
+  const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'user-agent': UA,
+    },
+    body: JSON.stringify({ context: YT_CONTEXT, videoId }),
+  })
+  if (!res.ok) throw new Error(`Не удалось открыть видео YouTube (${res.status}).`)
+  const data = await res.json()
+  const title =
+    data?.videoDetails?.title ||
+    data?.microformat?.playerMicroformatRenderer?.title?.simpleText ||
+    'Видео YouTube'
+  const artist =
+    data?.videoDetails?.author ||
+    data?.microformat?.playerMicroformatRenderer?.ownerChannelName ||
+    'YouTube'
+  const lengthSec = Number(data?.videoDetails?.lengthSeconds || 0)
+  return {
+    title,
+    tracks: [
+      {
+        sourceId: videoId,
+        title: String(title),
+        artist: String(artist),
+        durationMs: lengthSec > 0 ? lengthSec * 1000 : undefined,
+        sourceUrl: watchUrl,
+      },
+    ],
+  }
+}
+
 export async function fetchYoutubePlaylist(playlistId: string): Promise<{
   title: string
   tracks: Array<{ sourceId: string; title: string; artist: string; durationMs?: number; sourceUrl?: string }>

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getAuthConfig } from './config.ts'
 import { getImportJob, startImport, stepImport } from './importService.ts'
-import { parseSourceUrl } from './parseUrl.ts'
+import { parseSourceUrl, resolveSourceUrl } from './parseUrl.ts'
 import { allowRequest, clientKey } from './rateLimit.ts'
 import {
   clearSessionCookie,
@@ -162,14 +162,15 @@ export function createApp() {
     })
   })
 
-  app.post('/api/import/validate', (req, res) => {
+  app.post('/api/import/validate', async (req, res) => {
     const key = `validate:${clientKey(req)}`
     if (!allowRequest(key, 60, 60_000)) {
       res.status(429).json({ ok: false, error: 'Слишком много запросов. Подожди минуту.' })
       return
     }
     try {
-      const parsed = parseSourceUrl(String(req.body?.url || ''))
+      const resolved = await resolveSourceUrl(String(req.body?.url || ''))
+      const parsed = parseSourceUrl(resolved)
       res.json({ ok: true, parsed })
     } catch (err) {
       res.status(400).json({
@@ -195,7 +196,7 @@ export function createApp() {
       if (!url.trim()) {
         res.status(400).json({
           ok: false,
-          error: 'Вставь ссылку Spotify, Яндекс или плейлист YouTube.',
+          error: 'Вставь ссылку Spotify, Яндекс Музыки или YouTube (трек или плейлист).',
         })
         return
       }

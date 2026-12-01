@@ -21,8 +21,11 @@
   font-size: 0.8rem;
 }
 
-.player-chrome__error button {
+.player-chrome__error-btn {
   flex-shrink: 0;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 0.75rem;
   color: #fff;
   font-weight: 600;
   text-decoration: underline;
@@ -35,7 +38,6 @@
   bottom: calc(var(--player-height) + var(--tabbar-height) + var(--safe-bottom) + 0.75rem);
   z-index: 38;
   width: min(280px, calc(100vw - 1.5rem));
-  aspect-ratio: 16 / 9;
   border-radius: 12px;
   overflow: hidden;
   background: #061018;
@@ -52,6 +54,31 @@
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
+}
+
+.yt-dock__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.35rem 0.55rem;
+  color: rgba(244, 251, 250, 0.85);
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.yt-dock__close {
+  min-height: 36px;
+  min-width: 44px;
+  padding: 0 0.5rem;
+  border-radius: var(--radius-pill);
+  color: var(--text-on-ink);
+  font-weight: 600;
+}
+
+.yt-dock__frame {
+  aspect-ratio: 16 / 9;
 }
 
 .yt-player-host,
@@ -156,8 +183,8 @@
 
 .player-chrome__queue {
   margin-left: auto;
-  min-height: 36px;
-  padding: 0 0.65rem;
+  min-height: 44px;
+  padding: 0 0.75rem;
   border-radius: var(--radius-pill);
   color: rgba(244, 251, 250, 0.85);
   font-size: 0.8rem;
@@ -167,63 +194,6 @@
 
 .player-chrome__queue:hover {
   background: rgba(255, 255, 255, 0.14);
-}
-
-/* Video as bottom sheet — never covers player controls by default */
-.video-sheet {
-  position: fixed;
-  inset: 0;
-  z-index: 35;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  background: rgba(11, 28, 44, 0.35);
-  padding: 1rem 1rem calc(var(--player-height) + var(--tabbar-height) + var(--safe-bottom) + 1rem);
-}
-
-.video-sheet__panel {
-  width: min(100%, 420px);
-  background: var(--ink-soft);
-  color: var(--text-on-ink);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-  box-shadow: var(--shadow-soft);
-}
-
-.video-sheet__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.65rem 0.85rem;
-  font-weight: 600;
-}
-
-.video-sheet__bar .btn {
-  min-height: 36px;
-  padding: 0.35rem 0.85rem;
-  color: var(--text-on-ink);
-  border-color: rgba(255, 255, 255, 0.18);
-}
-
-.video-sheet__frame {
-  aspect-ratio: 16 / 9;
-  background: #061018;
-}
-
-.video-sheet__placeholder {
-  height: 100%;
-  display: grid;
-  place-content: center;
-  gap: 0.4rem;
-  padding: 1.25rem;
-  text-align: center;
-  color: rgba(244, 251, 250, 0.75);
-  font-size: 0.92rem;
-}
-
-.video-sheet__placeholder .section-note {
-  color: rgba(244, 251, 250, 0.45);
 }
 
 @media (min-width: 768px) {
@@ -243,9 +213,5 @@
 
   .player-chrome__queue {
     margin-left: 0;
-  }
-
-  .video-sheet {
-    padding-bottom: calc(var(--player-height) + 1.25rem);
   }
 }

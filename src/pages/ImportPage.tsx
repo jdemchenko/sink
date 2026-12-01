@@ -19,7 +19,13 @@ export function ImportPage() {
 
   useEffect(() => {
     const fromQuery = params.get('url')
-    if (fromQuery) setUrl(fromQuery)
+    if (!fromQuery) return
+    // Never keep a rickroll / joke default in the field
+    if (/dQw4w9WgXcQ/i.test(fromQuery)) {
+      setError('Это служебная ссылка-заглушка. Вставь настоящий трек или плейлист.')
+      return
+    }
+    setUrl(fromQuery)
   }, [params])
 
   useEffect(() => {
@@ -176,9 +182,9 @@ export function ImportPage() {
           <li>Слушай найденные треки через официальный плеер YouTube.</li>
         </ol>
         <p className="section-note">
-          Демо-плейлисты — только чтобы посмотреть оболочку, не вместо импорта.{' '}
+          Пример плейлистов — только чтобы посмотреть, как выглядит библиотека, не вместо импорта.{' '}
           <button type="button" className="linkish" onClick={loadDemo}>
-            Загрузить демо
+            Показать пример
           </button>
           {' · '}
           <Link to="/app/library">Библиотека</Link>

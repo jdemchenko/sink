@@ -111,7 +111,7 @@ export function YoutubePlayer() {
       const delay = Math.min(4000, 400 * 2 ** Math.min(failures, 3))
       if (failureTimer.current) window.clearTimeout(failureTimer.current)
       failureTimer.current = window.setTimeout(() => {
-        reportEmbedError('Не удалось загрузить видео YouTube (эмбед недоступен)')
+        reportEmbedError('Не удалось загрузить видео YouTube')
       }, delay)
     }
 

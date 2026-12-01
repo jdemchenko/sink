@@ -184,7 +184,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         track.matchStatus === 'unmatched'
           ? 'Для этого трека нет видео на YouTube'
           : track.matchStatus === 'embed_unavailable'
-            ? 'Видео нельзя встроить'
+            ? 'Видео недоступно'
             : null,
       skipFailures: 0,
     }))
@@ -281,7 +281,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 [failedId]: {
                   ...t,
                   matchStatus: 'embed_unavailable',
-                  matchNote: 'Видео нельзя встроить в плеер',
+                  matchNote: 'Видео YouTube недоступно в плеере',
                 },
               },
             }
@@ -294,7 +294,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return {
           ...prev,
           skipFailures: failures,
-          embedError: `${message} · пробуем следующий (${failures}/${EMBED_SKIP_CAP})`,
+          embedError: `${message}. Пробуем следующий трек (${failures}/${EMBED_SKIP_CAP})`,
           currentTrackId: next,
           positionSec: 0,
           isPlaying: true,

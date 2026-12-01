@@ -2,6 +2,22 @@
   min-height: 100dvh;
 }
 
+.skip-link {
+  position: absolute;
+  left: 0.75rem;
+  top: -100px;
+  z-index: 100;
+  padding: 0.65rem 1rem;
+  border-radius: var(--radius-pill);
+  background: var(--ink);
+  color: var(--text-on-ink);
+  font-weight: 600;
+}
+
+.skip-link:focus {
+  top: 0.75rem;
+}
+
 .app-topbar {
   position: sticky;
   top: 0;

@@ -37,7 +37,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     service: 'sink',
-    phase: 'C',
+    phase: 'D',
     telegramConfigured: cfg.configured,
   })
 })

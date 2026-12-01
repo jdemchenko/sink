@@ -24,6 +24,9 @@ export function AppShell() {
 
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main">
+        К содержимому
+      </a>
       <header className="app-topbar">
         <BrandMark size="nav" to="/" />
         <nav className="app-topbar__nav" aria-label="Разделы приложения">
@@ -39,7 +42,7 @@ export function AppShell() {
         </nav>
       </header>
 
-      <main className="app-shell__main">
+      <main id="main" className="app-shell__main" tabIndex={-1}>
         <Outlet />
       </main>
 

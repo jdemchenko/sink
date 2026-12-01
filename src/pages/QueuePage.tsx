@@ -11,7 +11,7 @@ export function QueuePage() {
     <div className="page">
       <header className="page__header anim-rise">
         <h1 className="page__title">Очередь</h1>
-        <p className="page__lead">Что играет дальше. При ошибке эмбеда очередь не раздувается похожими.</p>
+        <p className="page__lead">Что играет дальше. Если видео не загрузилось, очередь сама не раздувается.</p>
       </header>
 
       {tracks.length === 0 ? (
@@ -42,7 +42,7 @@ export function QueuePage() {
                     </span>
                     <span className="track-row__sub">
                       {track.artist}
-                      {track.matchStatus === 'embed_unavailable' ? ' · эмбед недоступен' : ''}
+                      {track.matchStatus === 'embed_unavailable' ? ' · видео недоступно' : ''}
                     </span>
                   </span>
                 </button>

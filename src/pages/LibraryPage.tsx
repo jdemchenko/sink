@@ -17,10 +17,10 @@ export function LibraryPage() {
       {isEmpty ? (
         <EmptyState
           title="Пока пусто"
-          text="Вставь ссылку Spotify или Яндекс — здесь появится первый плейлист. Демо можно загрузить отдельно, это не замена импорту."
+          text="Вставь ссылку Spotify или Яндекс — здесь появится первый плейлист. Пример можно открыть отдельно — это не замена импорту."
           actionLabel="Перейти к импорту"
           actionTo="/app/import"
-          secondaryLabel="Загрузить демо"
+          secondaryLabel="Показать пример"
           onSecondary={loadDemo}
         />
       ) : (
@@ -36,7 +36,15 @@ export function LibraryPage() {
                       <span className="playlist-row__sub">
                         {pl.trackIds.length}{' '}
                         {pl.trackIds.length === 1 ? 'трек' : pl.trackIds.length < 5 ? 'трека' : 'треков'}
-                        {pl.platform ? ` · ${pl.platform}` : ''}
+                        {pl.platform === 'spotify'
+                          ? ' · Spotify'
+                          : pl.platform === 'yandex'
+                            ? ' · Яндекс'
+                            : pl.platform === 'youtube'
+                              ? ' · YouTube'
+                              : pl.platform === 'demo'
+                                ? ' · пример'
+                                : ''}
                       </span>
                     </span>
                   </Link>
@@ -57,7 +65,7 @@ export function LibraryPage() {
               Импортировать ещё
             </Link>
             <button type="button" className="btn btn--ghost" onClick={loadDemo}>
-              Демо
+              Пример
             </button>
             <button type="button" className="btn btn--ghost" onClick={clearLibrary}>
               Очистить всё

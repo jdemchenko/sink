@@ -49,36 +49,20 @@ export function PlayerChrome({
 
   return (
     <>
-      {videoOpen && (
-        <div className="video-sheet" role="dialog" aria-label="Видео YouTube">
-          <div className="video-sheet__panel anim-fade">
-            <div className="video-sheet__bar">
-              <span>Видео</span>
-              <button type="button" className="btn btn--ghost" onClick={onCloseVideo}>
-                Скрыть
-              </button>
-            </div>
-            <div className="video-sheet__frame">
-              {canPlay ? (
-                <div className="video-sheet__placeholder">
-                  <p>Видео играет ниже. На мобиле оно не перекрывает кнопки управления.</p>
-                </div>
-              ) : (
-                <div className="video-sheet__placeholder">
-                  <p>Для этого трека нет видео YouTube.</p>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Single IFrame instance — docked above player chrome, not covering controls */}
+      {/* Docked above player chrome — never covers transport controls */}
       <div
         className={`yt-dock ${videoOpen && canPlay ? 'is-open' : ''}`}
         aria-hidden={!videoOpen || !canPlay}
       >
-        <YoutubePlayer />
+        <div className="yt-dock__bar">
+          <span>YouTube</span>
+          <button type="button" className="yt-dock__close" onClick={onCloseVideo} aria-label="Скрыть видео">
+            Скрыть
+          </button>
+        </div>
+        <div className="yt-dock__frame">
+          <YoutubePlayer />
+        </div>
       </div>
 
       <footer className="player-chrome" aria-label="Плеер">
@@ -89,7 +73,7 @@ export function PlayerChrome({
         {embedError && (
           <div className="player-chrome__error" role="status">
             <span>{embedError}</span>
-            <button type="button" onClick={onClearError}>
+            <button type="button" className="player-chrome__error-btn" onClick={onClearError}>
               Понятно
             </button>
           </div>

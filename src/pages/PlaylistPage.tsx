@@ -12,7 +12,7 @@ function formatDuration(sec: number) {
 
 function statusLabel(status?: MatchStatus, percent?: number) {
   if (status === 'matched') return percent != null ? `${percent}%` : 'Найден'
-  if (status === 'embed_unavailable') return 'Без эмбеда'
+  if (status === 'embed_unavailable') return 'Нет видео'
   if (status === 'unmatched') return 'Не найден'
   return ''
 }
@@ -38,7 +38,14 @@ export function PlaylistPage() {
 
   const tracks = playlist.trackIds.map((tid) => library.tracks[tid]).filter(Boolean)
   const matched = tracks.filter((t) => t.matchStatus === 'matched' && t.youtubeId)
+  const embedUnavailable = tracks.filter((t) => t.matchStatus === 'embed_unavailable')
+  const unmatched = tracks.filter((t) => t.matchStatus === 'unmatched' || (!t.youtubeId && t.matchStatus !== 'embed_unavailable'))
   const playableQueue = matched.map((t) => t.id)
+  const statsParts = [
+    `На YouTube: ${matched.length}`,
+    embedUnavailable.length ? `видео недоступно: ${embedUnavailable.length}` : null,
+    `без совпадения: ${unmatched.length}`,
+  ].filter(Boolean)
 
   return (
     <div className="page">
@@ -48,10 +55,7 @@ export function PlaylistPage() {
         </p>
         <h1 className="page__title">{playlist.name}</h1>
         {playlist.description && <p className="page__lead">{playlist.description}</p>}
-        <p className="section-note">
-          На YouTube: {matched.length} · без совпадения:{' '}
-          {tracks.filter((t) => t.matchStatus === 'unmatched').length}
-        </p>
+        <p className="section-note">{statsParts.join(' · ')}</p>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.5rem' }}>
           {matched.length > 0 && (
             <button

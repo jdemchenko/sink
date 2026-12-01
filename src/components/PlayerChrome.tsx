@@ -1,10 +1,14 @@
+import { useMemo } from 'react'
 import type { Track } from '../lib/types'
+import { artworkForTrack, CoverThumb, sharedArtworkUrls } from './CoverThumb'
 import { YoutubePlayer } from './YoutubePlayer'
 import './PlayerChrome.css'
 
 type Props = {
   track: Track | null
+  queueTracks?: Track[]
   isPlaying: boolean
+  shuffle: boolean
   repeat: boolean
   positionSec: number
   queueCount: number
@@ -13,7 +17,7 @@ type Props = {
   onTogglePlay: () => void
   onPrev: () => void
   onNext: () => void
-  onShuffle: () => void
+  onToggleShuffle: () => void
   onToggleRepeat: () => void
   onToggleVideo: () => void
   onCloseVideo: () => void
@@ -29,7 +33,9 @@ function formatTime(sec: number) {
 
 export function PlayerChrome({
   track,
+  queueTracks = [],
   isPlaying,
+  shuffle,
   repeat,
   positionSec,
   queueCount,
@@ -38,7 +44,7 @@ export function PlayerChrome({
   onTogglePlay,
   onPrev,
   onNext,
-  onShuffle,
+  onToggleShuffle,
   onToggleRepeat,
   onToggleVideo,
   onCloseVideo,
@@ -48,7 +54,9 @@ export function PlayerChrome({
   const duration = track?.durationSec ?? 0
   const progress = duration ? Math.min(100, (positionSec / duration) * 100) : 0
   const canPlay = Boolean(track?.youtubeId)
-  const canShuffle = queueCount > 1
+  const canShuffle = queueCount > 1 || shuffle
+  const sharedArt = useMemo(() => sharedArtworkUrls(queueTracks), [queueTracks])
+  const coverUrl = track ? artworkForTrack(track, sharedArt) : undefined
 
   return (
     <>
@@ -98,8 +106,11 @@ export function PlayerChrome({
           <div className="player-chrome__now">
             {track ? (
               <>
-                <strong className="player-chrome__title">{track.title}</strong>
-                <span className="player-chrome__artist">{track.artist}</span>
+                <CoverThumb url={coverUrl} className="player-chrome__cover" />
+                <span className="player-chrome__now-text">
+                  <strong className="player-chrome__title">{track.title}</strong>
+                  <span className="player-chrome__artist">{track.artist}</span>
+                </span>
               </>
             ) : (
               <>
@@ -112,9 +123,10 @@ export function PlayerChrome({
           <div className="player-chrome__controls">
             <button
               type="button"
-              className="btn btn--icon player-chrome__ctrl"
-              onClick={onShuffle}
-              aria-label="Перемешать очередь"
+              className={`btn btn--icon player-chrome__ctrl ${shuffle ? 'is-active' : ''}`}
+              onClick={onToggleShuffle}
+              aria-label={shuffle ? 'Выключить перемешивание' : 'Включить перемешивание'}
+              aria-pressed={shuffle}
               disabled={!canShuffle}
             >
               <ShuffleIcon />

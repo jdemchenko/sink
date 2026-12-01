@@ -33,8 +33,12 @@ export type LibraryState = {
 export type PlayerState = {
   currentTrackId: string | null
   queue: string[]
+  /** Natural play order — used to restore when sticky shuffle turns off. */
+  orderedQueue: string[]
   isPlaying: boolean
   positionSec: number
+  /** Sticky shuffle mode for the current session only (not persisted). */
+  shuffle: boolean
   repeat: boolean
   videoOpen: boolean
   embedError: string | null

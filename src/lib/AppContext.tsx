@@ -37,8 +37,10 @@ type AppContextValue = {
   renamePlaylist: (id: string, name: string) => void
   deletePlaylist: (id: string) => void
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void
+  /** Playlist CTA: turn shuffle ON and start playback — does not rewrite saved track order. */
   shufflePlaylist: (playlistId: string, opts?: { play?: boolean }) => void
-  shuffleQueue: () => void
+  /** Sticky shuffle mode toggle (A1); second press clears. */
+  toggleShuffle: () => void
   playTrack: (track: Track, queue?: string[]) => void
   togglePlay: () => void
   setPlaying: (playing: boolean) => void
@@ -61,6 +63,20 @@ function shuffleIds(ids: string[]): string[] {
     next[j] = tmp
   }
   return next
+}
+
+/** Keep current first, shuffle the rest. */
+function applyShuffleOrder(ordered: string[], currentId: string | null): string[] {
+  if (ordered.length < 2) return [...ordered]
+  if (!currentId || !ordered.includes(currentId)) return shuffleIds(ordered)
+  return [currentId, ...shuffleIds(ordered.filter((id) => id !== currentId))]
+}
+
+/** Restore natural order after current track (Spotify-style turn-off). */
+function restoreOrderedQueue(ordered: string[], currentId: string | null): string[] {
+  if (!currentId || !ordered.includes(currentId)) return [...ordered]
+  const idx = ordered.indexOf(currentId)
+  return [currentId, ...ordered.slice(idx + 1), ...ordered.slice(0, idx)]
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
@@ -161,13 +177,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!prev.currentTrackId) return prev
         const listeningHere =
           playableIds.includes(prev.currentTrackId) ||
-          prev.queue.some((id) => playableIds.includes(id))
+          prev.queue.some((id) => playableIds.includes(id)) ||
+          prev.orderedQueue.some((id) => playableIds.includes(id))
         if (!listeningHere) return prev
-        const merged = [...prev.queue]
+        const orderedQueue = [...(prev.orderedQueue.length ? prev.orderedQueue : prev.queue)]
         for (const id of playableIds) {
-          if (!merged.includes(id)) merged.push(id)
+          if (!orderedQueue.includes(id)) orderedQueue.push(id)
         }
-        return merged.length === prev.queue.length ? prev : { ...prev, queue: merged }
+        if (
+          orderedQueue.length === prev.orderedQueue.length &&
+          orderedQueue.length === prev.queue.length
+        ) {
+          return prev
+        }
+        const queue = prev.shuffle
+          ? applyShuffleOrder(orderedQueue, prev.currentTrackId)
+          : orderedQueue
+        return { ...prev, orderedQueue, queue }
       })
     }
     return plId
@@ -247,59 +273,83 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const shufflePlaylist = useCallback((playlistId: string, opts?: { play?: boolean }) => {
     const shouldPlay = Boolean(opts?.play)
+    // C4: never rewrite saved playlist.trackIds — only the playback queue + mode.
     setLibrary((prev) => {
       const target = prev.playlists.find((p) => p.id === playlistId)
-      if (!target || target.trackIds.length < 2) return prev
-      const shuffled = shuffleIds(target.trackIds)
-      const playlists = prev.playlists.map((p) =>
-        p.id === playlistId ? { ...p, trackIds: shuffled } : p,
-      )
+      if (!target) return prev
 
-      const playable = shuffled.filter((id) => {
+      const playable = target.trackIds.filter((id) => {
         const t = prev.tracks[id]
         return Boolean(t?.youtubeId && t.matchStatus === 'matched')
       })
+      if (playable.length < 1) return prev
 
       queueMicrotask(() => {
         setPlayer((p) => {
-          if (shouldPlay && playable[0]) {
-            const first = prev.tracks[playable[0]]
-            return {
-              ...p,
-              currentTrackId: playable[0],
-              queue: playable,
-              isPlaying: Boolean(first?.youtubeId),
-              positionSec: 0,
-              // Don't reopen the dock if the user hid it earlier.
-              videoOpen: Boolean(first?.youtubeId) && (p.videoOpen || !p.currentTrackId),
-              embedError: null,
-              skipFailures: 0,
-            }
+          const orderedQueue = playable
+          const startId = shouldPlay
+            ? shuffleIds(playable)[0]!
+            : p.currentTrackId && playable.includes(p.currentTrackId)
+              ? p.currentTrackId
+              : playable[0]!
+          const queue = applyShuffleOrder(orderedQueue, startId)
+          const first = prev.tracks[startId]
+          const embedOk = Boolean(first?.youtubeId)
+          return {
+            ...p,
+            shuffle: true,
+            orderedQueue,
+            currentTrackId: startId,
+            queue,
+            isPlaying: shouldPlay ? embedOk : p.isPlaying,
+            positionSec: shouldPlay ? 0 : p.positionSec,
+            // Don't reopen the dock if the user hid it earlier.
+            videoOpen: shouldPlay ? embedOk && (p.videoOpen || !p.currentTrackId) : p.videoOpen,
+            embedError: shouldPlay ? null : p.embedError,
+            skipFailures: shouldPlay ? 0 : p.skipFailures,
           }
-
-          if (!p.queue.length) return p
-          const touchesPlaylist =
-            (p.currentTrackId != null && shuffled.includes(p.currentTrackId)) ||
-            p.queue.some((id) => shuffled.includes(id))
-          if (!touchesPlaylist || playable.length < 2) return p
-          const current =
-            p.currentTrackId && playable.includes(p.currentTrackId) ? p.currentTrackId : playable[0]!
-          const rest = playable.filter((id) => id !== current)
-          return { ...p, queue: [current, ...rest], currentTrackId: current }
         })
       })
 
-      return { ...prev, playlists }
+      return prev
     })
   }, [])
 
-  const shuffleQueue = useCallback(() => {
+  const toggleShuffle = useCallback(() => {
     setPlayer((prev) => {
-      if (prev.queue.length < 2) return prev
-      const current = prev.currentTrackId
-      const rest = shuffleIds(prev.queue.filter((id) => id !== current))
-      const queue = current ? [current, ...rest] : rest
-      return { ...prev, queue }
+      const ordered =
+        prev.orderedQueue.length >= 2
+          ? prev.orderedQueue
+          : prev.queue.length >= 2
+            ? prev.queue
+            : []
+      if (ordered.length < 2 && !prev.shuffle) return prev
+
+      if (prev.shuffle) {
+        const current =
+          prev.currentTrackId && ordered.includes(prev.currentTrackId)
+            ? prev.currentTrackId
+            : ordered[0] || prev.currentTrackId
+        return {
+          ...prev,
+          shuffle: false,
+          orderedQueue: ordered.length ? ordered : prev.orderedQueue,
+          currentTrackId: current,
+          queue: ordered.length ? restoreOrderedQueue(ordered, current) : prev.queue,
+        }
+      }
+
+      const current =
+        prev.currentTrackId && ordered.includes(prev.currentTrackId)
+          ? prev.currentTrackId
+          : ordered[0]!
+      return {
+        ...prev,
+        shuffle: true,
+        orderedQueue: ordered,
+        currentTrackId: current,
+        queue: applyShuffleOrder(ordered, current),
+      }
     })
   }, [])
 
@@ -308,23 +358,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
       Boolean(track.youtubeId) &&
       track.matchStatus !== 'unmatched' &&
       track.matchStatus !== 'embed_unavailable'
-    setPlayer((prev) => ({
-      ...prev,
-      currentTrackId: track.id,
-      queue: queue.length ? queue : [track.id],
-      isPlaying: embedOk,
-      positionSec: 0,
-      // Open dock only on the first play in a session, or if it was already open.
-      // After the user hits «Скрыть», keep it closed until they open it manually.
-      videoOpen: embedOk && (prev.videoOpen || !prev.currentTrackId),
-      embedError:
-        track.matchStatus === 'unmatched'
-          ? 'Для этого трека нет видео на YouTube'
-          : track.matchStatus === 'embed_unavailable'
-            ? 'YouTube заблокировал встроенный плеер. Открой ролик на YouTube или войди в Google в этом браузере'
-            : null,
-      skipFailures: 0,
-    }))
+    setPlayer((prev) => {
+      // P1: if sticky shuffle is on, new playlist/context inherits shuffled order.
+      const orderedQueue = queue.length ? queue : [track.id]
+      const activeQueue = prev.shuffle
+        ? applyShuffleOrder(orderedQueue, track.id)
+        : orderedQueue.includes(track.id)
+          ? orderedQueue
+          : [track.id, ...orderedQueue.filter((id) => id !== track.id)]
+      return {
+        ...prev,
+        currentTrackId: track.id,
+        orderedQueue,
+        queue: activeQueue,
+        isPlaying: embedOk,
+        positionSec: 0,
+        // Open dock only on the first play in a session, or if it was already open.
+        // After the user hits «Скрыть», keep it closed until they open it manually.
+        videoOpen: embedOk && (prev.videoOpen || !prev.currentTrackId),
+        embedError:
+          track.matchStatus === 'unmatched'
+            ? 'Для этого трека нет видео на YouTube'
+            : track.matchStatus === 'embed_unavailable'
+              ? 'YouTube заблокировал встроенный плеер. Открой ролик на YouTube или войди в Google в этом браузере'
+              : null,
+        skipFailures: 0,
+      }
+    })
   }, [])
 
   const togglePlay = useCallback(() => {
@@ -467,7 +527,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deletePlaylist,
       removeTrackFromPlaylist,
       shufflePlaylist,
-      shuffleQueue,
+      toggleShuffle,
       playTrack,
       togglePlay,
       setPlaying,
@@ -496,7 +556,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deletePlaylist,
       removeTrackFromPlaylist,
       shufflePlaylist,
-      shuffleQueue,
+      toggleShuffle,
       playTrack,
       togglePlay,
       setPlaying,

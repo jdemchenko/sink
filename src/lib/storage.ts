@@ -11,8 +11,10 @@ export const emptyLibrary = (): LibraryState => ({
 export const defaultPlayer = (): PlayerState => ({
   currentTrackId: null,
   queue: [],
+  orderedQueue: [],
   isPlaying: false,
   positionSec: 0,
+  shuffle: false,
   repeat: false,
   videoOpen: false,
   embedError: null,
@@ -62,9 +64,17 @@ export function loadPlayer(): PlayerState {
   try {
     const raw = localStorage.getItem(PLAYER_KEY)
     if (!raw) return defaultPlayer()
+    const parsed = JSON.parse(raw) as Partial<PlayerState>
     return {
       ...defaultPlayer(),
-      ...(JSON.parse(raw) as PlayerState),
+      ...parsed,
+      // A1b: shuffle never survives a new visit.
+      shuffle: false,
+      orderedQueue: Array.isArray(parsed.orderedQueue)
+        ? parsed.orderedQueue
+        : Array.isArray(parsed.queue)
+          ? parsed.queue
+          : [],
       isPlaying: false,
       embedError: null,
       skipFailures: 0,
@@ -80,7 +90,9 @@ export function savePlayer(state: PlayerState): void {
     JSON.stringify({
       currentTrackId: state.currentTrackId,
       queue: state.queue,
+      orderedQueue: state.orderedQueue,
       positionSec: state.positionSec,
+      // A1b: do not persist shuffle — cold start always linear until user toggles.
       repeat: state.repeat,
       videoOpen: false,
       isPlaying: false,

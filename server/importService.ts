@@ -2,14 +2,14 @@ import { randomBytes } from 'node:crypto'
 import { createJob, getJob, updateJob } from './jobs.ts'
 import { matchTrackToYoutube } from './match.ts'
 import { parseSourceUrl } from './parseUrl.ts'
-import { fetchSpotifyCollection } from './spotify.ts'
+import { enrichSpotifyTracks, fetchSpotifyCollection } from './spotify.ts'
 import type { ImportJob, MatchedTrack, SourceTrack } from './types.ts'
 import { fetchYandexTrack } from './yandex.ts'
 import { fetchYoutubePlaylist } from './youtube.ts'
 
 const BATCH = 8
 /** Hard cap so one public import cannot exhaust match/search budget. */
-const MAX_TRACKS = 200
+const MAX_TRACKS = 1000
 
 function jobId() {
   return `job-${Date.now().toString(36)}-${randomBytes(12).toString('hex')}`
@@ -24,11 +24,20 @@ async function loadSourceTracks(url: string): Promise<{
   title: string
   tracks: SourceTrack[]
   sourceUrl: string
+  truncatedFrom?: number
+  embedCapped?: boolean
 }> {
   const parsed = parseSourceUrl(url)
   if (parsed.platform === 'spotify') {
     const data = await fetchSpotifyCollection(parsed.kind, parsed.id)
-    return { platform: 'spotify', title: data.title, tracks: data.tracks, sourceUrl: parsed.url }
+    return {
+      platform: 'spotify',
+      title: data.title,
+      tracks: data.tracks,
+      sourceUrl: parsed.url,
+      truncatedFrom: data.truncatedFrom,
+      embedCapped: data.embedCapped,
+    }
   }
   if (parsed.platform === 'yandex') {
     const data = await fetchYandexTrack(parsed.albumId, parsed.trackId)
@@ -73,8 +82,20 @@ export async function startImport(input: {
     const source = await loadSourceTracks(url)
     const title = input.playlistName?.trim() || source.title || 'Импорт'
     const plId = playlistId()
-    const truncated = source.tracks.length > MAX_TRACKS
-    const tracks = truncated ? source.tracks.slice(0, MAX_TRACKS) : source.tracks
+    const knownTotal = source.truncatedFrom || source.tracks.length
+    const truncated = source.tracks.length > MAX_TRACKS || (source.truncatedFrom != null && source.truncatedFrom > MAX_TRACKS)
+    const tracks = source.tracks.slice(0, MAX_TRACKS)
+
+    let message: string
+    if (tracks.length === 0) {
+      message = 'В ссылке нет треков.'
+    } else if (source.embedCapped) {
+      message = `Spotify в превью отдал ${tracks.length} треков (полный список недоступен). Можно слушать по мере появления.`
+    } else if (truncated) {
+      message = `В плейлисте ${knownTotal} треков — берём первые ${tracks.length}. Можно слушать по мере появления.`
+    } else {
+      message = `Найдено треков: ${tracks.length}. Можно слушать по мере появления.`
+    }
 
     const updated = await updateJob(id, {
       platform: source.platform,
@@ -87,12 +108,7 @@ export async function startImport(input: {
       tracks: [],
       pendingSourceTracks: tracks,
       cursor: 0,
-      message:
-        tracks.length === 0
-          ? 'В ссылке нет треков.'
-          : truncated
-            ? `Найдено ${source.tracks.length} треков — берём первые ${MAX_TRACKS}. Можно слушать по мере появления.`
-            : `Найдено треков: ${tracks.length}. Можно слушать по мере появления.`,
+      message,
       status: tracks.length === 0 ? 'succeeded' : 'running',
       finishedAt: tracks.length === 0 ? new Date().toISOString() : undefined,
     })
@@ -131,8 +147,17 @@ export async function stepImport(jobId: string): Promise<ImportJob> {
   }
 
   const batch = pending.slice(cursor, cursor + BATCH)
+  const enrichedBatch =
+    job.platform === 'spotify' ? await enrichSpotifyTracks(batch) : batch
+  // Keep enriched metadata on pending rows for later steps / retries.
+  if (job.platform === 'spotify') {
+    for (let i = 0; i < enrichedBatch.length; i++) {
+      pending[cursor + i] = enrichedBatch[i]
+    }
+  }
+
   const matchedBatch: MatchedTrack[] = []
-  for (const track of batch) {
+  for (const track of enrichedBatch) {
     const result = await matchTrackToYoutube(track, job.platform)
     matchedBatch.push(result)
     if (job.platform !== 'youtube') await sleep(80)

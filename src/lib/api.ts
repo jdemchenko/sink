@@ -35,6 +35,15 @@ export async function fetchImportJob(id: string): Promise<ImportJobClient> {
   return data.job as ImportJobClient
 }
 
+export async function stepImport(id: string): Promise<ImportJobClient> {
+  const res = await fetch(`/api/import/jobs/${id}/step`, { method: 'POST' })
+  const data = await readJson(res)
+  if (!res.ok || data.ok === false) {
+    throw new Error(typeof data.error === 'string' ? data.error : 'Не удалось продолжить импорт')
+  }
+  return data.job as ImportJobClient
+}
+
 export async function validateImportUrl(url: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const res = await fetch('/api/import/validate', {
     method: 'POST',

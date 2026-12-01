@@ -51,4 +51,8 @@ export type ImportJob = {
   playlistId?: string
   error?: string
   tracks: MatchedTrack[]
+  /** Internal: remaining source rows for step-based matching (stripped from API). */
+  pendingSourceTracks?: SourceTrack[]
+  /** Internal: next index into pendingSourceTracks. */
+  cursor?: number
 }

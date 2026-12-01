@@ -3,11 +3,11 @@ import { createJob, getJob, updateJob } from './jobs.ts'
 import { matchTrackToYoutube } from './match.ts'
 import { parseSourceUrl } from './parseUrl.ts'
 import { fetchSpotifyCollection } from './spotify.ts'
-import type { ImportJob, SourceTrack } from './types.ts'
+import type { ImportJob, MatchedTrack, SourceTrack } from './types.ts'
 import { fetchYandexTrack } from './yandex.ts'
 import { fetchYoutubePlaylist } from './youtube.ts'
 
-const BATCH = 10
+const BATCH = 8
 /** Hard cap so one public import cannot exhaust match/search budget. */
 const MAX_TRACKS = 200
 
@@ -38,17 +38,21 @@ async function loadSourceTracks(url: string): Promise<{
   return { platform: 'youtube', title: data.title, tracks: data.tracks, sourceUrl: parsed.url }
 }
 
+/** Public job view — never leak pending source rows to the client. */
+export function publicJob(job: ImportJob): ImportJob {
+  const { pendingSourceTracks: _pending, cursor: _cursor, ...rest } = job
+  return rest
+}
+
 /**
- * Run import to completion before returning.
- * Required on serverless hosts: fire-and-forget work is killed after the response,
- * and in-memory Maps do not survive across invocations.
+ * Prepare import: fetch source track list, create playlist shell, return immediately
+ * so the client can poll/step and play matches as they arrive.
  */
 export async function startImport(input: {
   url: string
   playlistName?: string
 }): Promise<ImportJob> {
   const url = input.url.trim()
-  // Validate early (throws)
   parseSourceUrl(url)
 
   const createdAt = new Date().toISOString()
@@ -64,83 +68,104 @@ export async function startImport(input: {
     total: 0,
   })
 
-  await runImport(id, url, input.playlistName?.trim() || '')
-  const done = await getJob(id)
-  if (!done) {
-    throw new Error('Импорт не сохранился. Попробуй ещё раз.')
-  }
-  return done
-}
-
-async function runImport(id: string, url: string, playlistName: string) {
   try {
     await updateJob(id, { status: 'running', message: 'Загружаем треки…' })
     const source = await loadSourceTracks(url)
-    const title = playlistName || source.title || 'Импорт'
+    const title = input.playlistName?.trim() || source.title || 'Импорт'
     const plId = playlistId()
     const truncated = source.tracks.length > MAX_TRACKS
     const tracks = truncated ? source.tracks.slice(0, MAX_TRACKS) : source.tracks
 
-    await updateJob(id, {
+    const updated = await updateJob(id, {
       platform: source.platform,
       playlistName: title,
       playlistId: plId,
       total: tracks.length,
-      message: truncated
-        ? `Найдено ${source.tracks.length} треков — берём первые ${MAX_TRACKS}. Ищем на YouTube…`
-        : `Найдено треков: ${tracks.length}. Ищем на YouTube…`,
-      sourceUrl: source.sourceUrl,
+      processed: 0,
+      matched: 0,
+      unmatched: 0,
+      tracks: [],
+      pendingSourceTracks: tracks,
+      cursor: 0,
+      message:
+        tracks.length === 0
+          ? 'В ссылке нет треков.'
+          : truncated
+            ? `Найдено ${source.tracks.length} треков — берём первые ${MAX_TRACKS}. Можно слушать по мере появления.`
+            : `Найдено треков: ${tracks.length}. Можно слушать по мере появления.`,
+      status: tracks.length === 0 ? 'succeeded' : 'running',
+      finishedAt: tracks.length === 0 ? new Date().toISOString() : undefined,
     })
 
-    for (let i = 0; i < tracks.length; i += BATCH) {
-      const batch = tracks.slice(i, i + BATCH)
-      const matchedBatch = []
-      for (const track of batch) {
-        const result = await matchTrackToYoutube(track, source.platform)
-        matchedBatch.push(result)
-        // Polite delay only when we hit YouTube search (Spotify/Yandex)
-        if (source.platform !== 'youtube') await sleep(120)
-      }
-
-      const job = await getJob(id)
-      if (!job) return
-      const all = [...job.tracks, ...matchedBatch]
-      const matched = all.filter((t) => t.matchStatus === 'matched').length
-      const unmatched = all.filter((t) => t.matchStatus !== 'matched').length
-      const processed = all.length
-
-      await updateJob(id, {
-        tracks: all,
-        processed,
-        matched,
-        unmatched,
-        message: `Обработано ${processed}/${tracks.length} · найдено ${matched}`,
-        status: 'running',
-      })
-    }
-
-    const finalJob = await getJob(id)
-    if (!finalJob) return
-    await updateJob(id, {
-      status: 'succeeded',
-      finishedAt: new Date().toISOString(),
-      message: `Готово: ${finalJob.matched} на YouTube, ${finalJob.unmatched} без совпадения.`,
-    })
+    return publicJob(updated || (await getJob(id))!)
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Не удалось выполнить импорт.'
+    const message = err instanceof Error ? err.message : 'Не удалось прочитать ссылку.'
     await updateJob(id, {
       status: 'failed',
       finishedAt: new Date().toISOString(),
       error: message,
       message,
     })
+    const failed = await getJob(id)
+    return publicJob(failed!)
   }
+}
+
+/** Match the next batch of pending tracks. Safe to call repeatedly from the client. */
+export async function stepImport(jobId: string): Promise<ImportJob> {
+  const job = await getJob(jobId)
+  if (!job) throw new Error('Задача не найдена')
+  if (job.status === 'succeeded' || job.status === 'failed') return publicJob(job)
+
+  const pending = job.pendingSourceTracks || []
+  const cursor = job.cursor || 0
+  if (pending.length === 0 || cursor >= pending.length) {
+    const done = await updateJob(jobId, {
+      status: 'succeeded',
+      finishedAt: new Date().toISOString(),
+      pendingSourceTracks: [],
+      cursor: pending.length,
+      message: `Готово: ${job.matched} на YouTube, ${job.unmatched} без совпадения.`,
+    })
+    return publicJob(done || job)
+  }
+
+  const batch = pending.slice(cursor, cursor + BATCH)
+  const matchedBatch: MatchedTrack[] = []
+  for (const track of batch) {
+    const result = await matchTrackToYoutube(track, job.platform)
+    matchedBatch.push(result)
+    if (job.platform !== 'youtube') await sleep(80)
+  }
+
+  const all = [...job.tracks, ...matchedBatch]
+  const matched = all.filter((t) => t.matchStatus === 'matched').length
+  const unmatched = all.filter((t) => t.matchStatus !== 'matched').length
+  const nextCursor = cursor + batch.length
+  const finished = nextCursor >= pending.length
+
+  const updated = await updateJob(jobId, {
+    tracks: all,
+    processed: nextCursor,
+    matched,
+    unmatched,
+    cursor: nextCursor,
+    pendingSourceTracks: finished ? [] : pending,
+    status: finished ? 'succeeded' : 'running',
+    finishedAt: finished ? new Date().toISOString() : undefined,
+    message: finished
+      ? `Готово: ${matched} на YouTube, ${unmatched} без совпадения.`
+      : `Обработано ${nextCursor}/${pending.length} · найдено ${matched} · можно слушать`,
+  })
+
+  return publicJob(updated || (await getJob(jobId))!)
 }
 
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms))
 }
 
-export function getImportJob(id: string) {
-  return getJob(id)
+export async function getImportJob(id: string) {
+  const job = await getJob(id)
+  return job ? publicJob(job) : undefined
 }

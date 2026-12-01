@@ -4,9 +4,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
+import { startImport, stepImport } from './api'
 import {
   defaultPlayer,
   loadLibrary,
@@ -23,6 +25,10 @@ export const EMBED_SKIP_CAP = 2
 type AppContextValue = {
   library: LibraryState
   player: PlayerState
+  activeImport: ImportJobClient | null
+  importBusy: boolean
+  beginProgressiveImport: (url: string, playlistName: string) => Promise<ImportJobClient>
+  clearActiveImport: () => void
   loadDemo: () => void
   clearLibrary: () => void
   replaceLibrary: (next: LibraryState) => void
@@ -49,6 +55,9 @@ const AppContext = createContext<AppContextValue | null>(null)
 export function AppProvider({ children }: { children: ReactNode }) {
   const [library, setLibrary] = useState<LibraryState>(() => loadLibrary())
   const [player, setPlayer] = useState<PlayerState>(() => loadPlayer())
+  const [activeImport, setActiveImport] = useState<ImportJobClient | null>(null)
+  const [importBusy, setImportBusy] = useState(false)
+  const importRunRef = useRef(0)
 
   useEffect(() => {
     saveLibrary(library)
@@ -91,6 +100,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const upsertFromImportJob = useCallback((job: ImportJobClient) => {
     const plId = job.playlistId || `pl-${job.id}`
+    const playableIds: string[] = []
     setLibrary((prev) => {
       const tracks = { ...prev.tracks }
       const trackIds: string[] = []
@@ -111,6 +121,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         tracks[track.id] = track
         trackIds.push(track.id)
+        if (track.matchStatus === 'matched' && track.youtubeId) playableIds.push(track.id)
       }
 
       const existingIdx = prev.playlists.findIndex((p) => p.id === plId)
@@ -130,8 +141,57 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       return { playlists, tracks }
     })
+
+    // Grow the active queue when listening to this playlist mid-import.
+    if (playableIds.length) {
+      setPlayer((prev) => {
+        if (!prev.currentTrackId) return prev
+        const listeningHere =
+          playableIds.includes(prev.currentTrackId) ||
+          prev.queue.some((id) => playableIds.includes(id))
+        if (!listeningHere) return prev
+        const merged = [...prev.queue]
+        for (const id of playableIds) {
+          if (!merged.includes(id)) merged.push(id)
+        }
+        return merged.length === prev.queue.length ? prev : { ...prev, queue: merged }
+      })
+    }
     return plId
   }, [])
+
+  const clearActiveImport = useCallback(() => {
+    importRunRef.current += 1
+    setImportBusy(false)
+  }, [])
+
+  const beginProgressiveImport = useCallback(
+    async (url: string, playlistName: string) => {
+      const runId = ++importRunRef.current
+      setImportBusy(true)
+      setActiveImport(null)
+      try {
+        let job = await startImport(url, playlistName)
+        if (runId !== importRunRef.current) return job
+        setActiveImport(job)
+        upsertFromImportJob(job)
+
+        while (job.status === 'queued' || job.status === 'running') {
+          if (runId !== importRunRef.current) return job
+          job = await stepImport(job.id)
+          if (runId !== importRunRef.current) return job
+          setActiveImport(job)
+          upsertFromImportJob(job)
+          // Yield so UI can paint / user can tap play between batches.
+          await new Promise((r) => window.setTimeout(r, 30))
+        }
+        return job
+      } finally {
+        if (runId === importRunRef.current) setImportBusy(false)
+      }
+    },
+    [upsertFromImportJob],
+  )
 
   const renamePlaylist = useCallback((id: string, name: string) => {
     setLibrary((prev) => ({
@@ -317,6 +377,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => ({
       library,
       player,
+      activeImport,
+      importBusy,
+      beginProgressiveImport,
+      clearActiveImport,
       loadDemo,
       clearLibrary,
       replaceLibrary,
@@ -340,6 +404,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       library,
       player,
+      activeImport,
+      importBusy,
+      beginProgressiveImport,
+      clearActiveImport,
       loadDemo,
       clearLibrary,
       replaceLibrary,

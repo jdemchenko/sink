@@ -167,6 +167,11 @@ export function PlayerChrome({
                   Открыть на YouTube
                 </a>
               )}
+              {queueCount > 1 && (
+                <button type="button" className="player-chrome__error-btn" onClick={onNext}>
+                  Следующий
+                </button>
+              )}
               <button type="button" className="player-chrome__error-btn" onClick={onClearError}>
                 Понятно
               </button>

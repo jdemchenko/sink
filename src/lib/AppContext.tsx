@@ -19,8 +19,25 @@ import {
 } from './storage'
 import type { ImportJobClient, LibraryState, PlayerState, Playlist, Track } from './types'
 
-/** Max consecutive embed failures before stopping auto-advance. */
-export const EMBED_SKIP_CAP = 2
+/** Max consecutive embed auto-advances before pausing (manual next resets). */
+export const EMBED_SKIP_CAP = 5
+
+function trackHasEmbed(track: Track | undefined): boolean {
+  return Boolean(track?.youtubeId && track.matchStatus !== 'unmatched')
+}
+
+/** Next queue item with a YouTube id (skips unmatched / missing). */
+function findNextPlayableInQueue(
+  queue: string[],
+  fromIdx: number,
+  tracks: Record<string, Track>,
+): string | null {
+  for (let i = fromIdx + 1; i < queue.length; i++) {
+    const id = queue[i]!
+    if (trackHasEmbed(tracks[id])) return id
+  }
+  return null
+}
 
 type AppContextValue = {
   library: LibraryState
@@ -92,6 +109,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [importBusy, setImportBusy] = useState(false)
   const importRunRef = useRef(0)
   const ytSeekRef = useRef<((sec: number) => void) | null>(null)
+  const libraryRef = useRef(library)
+  libraryRef.current = library
 
   useEffect(() => {
     saveLibrary(library)
@@ -285,7 +304,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       const playable = target.trackIds.filter((id) => {
         const t = prev.tracks[id]
-        return Boolean(t?.youtubeId && t.matchStatus === 'matched')
+        return trackHasEmbed(t)
       })
       if (playable.length < 1) return prev
 
@@ -359,10 +378,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const playTrack = useCallback((track: Track, queue: string[] = []) => {
-    const embedOk =
-      Boolean(track.youtubeId) &&
-      track.matchStatus !== 'unmatched' &&
-      track.matchStatus !== 'embed_unavailable'
+    // Device/bot-check variance: retry embeds even if a prior session marked
+    // embed_unavailable — that status is not a Sink library defect.
+    const embedOk = trackHasEmbed(track)
     setPlayer((prev) => {
       // P1: if sticky shuffle is on, new playlist/context inherits shuffled order.
       const orderedQueue = queue.length ? queue : [track.id]
@@ -382,14 +400,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // After the user hits «Скрыть», keep it closed until they open it manually.
         videoOpen: embedOk && (prev.videoOpen || !prev.currentTrackId),
         embedError:
-          track.matchStatus === 'unmatched'
+          track.matchStatus === 'unmatched' || !track.youtubeId
             ? 'Для этого трека нет видео на YouTube'
-            : track.matchStatus === 'embed_unavailable'
-              ? 'YouTube заблокировал встроенный плеер. Открой ролик на YouTube или войди в Google в этом браузере'
-              : null,
+            : null,
+        // Manual track pick always resets the embed error budget.
         skipFailures: 0,
       }
     })
+    if (track.youtubeId && track.matchStatus === 'embed_unavailable') {
+      queueMicrotask(() => {
+        setLibrary((lib) => {
+          const t = lib.tracks[track.id]
+          if (!t?.youtubeId) return lib
+          return {
+            ...lib,
+            tracks: {
+              ...lib.tracks,
+              [track.id]: {
+                ...t,
+                matchStatus: 'matched',
+                matchNote: t.matchNote || 'Найден на YouTube',
+              },
+            },
+          }
+        })
+      })
+    }
   }, [])
 
   const togglePlay = useCallback(() => {
@@ -473,8 +509,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /**
    * Embed failure handler with runaway protection:
-   * - marks failed track embed_unavailable
-   * - advances at most EMBED_SKIP_CAP times
+   * - does NOT poison library matchStatus (device/cookies/bot-check variance)
+   * - advances to the next playable matched track at most EMBED_SKIP_CAP times
+   * - manual next / track pick resets skipFailures
    * - never appends "similar" tracks to the queue
    * - backoff is applied by the player before calling this
    */
@@ -483,34 +520,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const failedId = prev.currentTrackId
       const failures = prev.skipFailures + 1
       const idx = failedId ? prev.queue.indexOf(failedId) : -1
-      const canAdvance = failures <= EMBED_SKIP_CAP && idx >= 0 && idx < prev.queue.length - 1
+      const next =
+        idx >= 0 ? findNextPlayableInQueue(prev.queue, idx, libraryRef.current.tracks) : null
+      const canAdvance = failures <= EMBED_SKIP_CAP && Boolean(next)
 
-      if (failedId) {
-        queueMicrotask(() => {
-          setLibrary((lib) => {
-            const t = lib.tracks[failedId]
-            if (!t?.youtubeId) return lib
-            return {
-              ...lib,
-              tracks: {
-                ...lib.tracks,
-                [failedId]: {
-                  ...t,
-                  matchStatus: 'embed_unavailable',
-                  matchNote: 'Видео YouTube недоступно в плеере',
-                },
-              },
-            }
-          })
-        })
-      }
-
-      if (canAdvance) {
-        const next = prev.queue[idx + 1]
+      if (canAdvance && next) {
         return {
           ...prev,
           skipFailures: failures,
-          embedError: `${message}. Пробуем следующий трек (${failures}/${EMBED_SKIP_CAP})`,
+          embedError: `${message} · следующий трек (${failures}/${EMBED_SKIP_CAP})`,
           currentTrackId: next,
           positionSec: 0,
           isPlaying: true,
@@ -523,7 +541,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         isPlaying: false,
         embedError:
           failures > EMBED_SKIP_CAP
-            ? `${message} · остановили автопереход после ${EMBED_SKIP_CAP} ошибок`
+            ? `${message} · автопереход остановили после ${EMBED_SKIP_CAP} ошибок — нажми «Следующий» или открой на YouTube`
             : message,
       }
     })

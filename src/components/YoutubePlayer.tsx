@@ -8,7 +8,8 @@ declare global {
   }
 }
 
-const BOT_WALL_MS = 9000
+/** Soft stall watchdog — long enough to avoid false fails on slow networks. */
+const BOT_WALL_MS = 12000
 
 let apiLoading: Promise<void> | null = null
 
@@ -49,7 +50,9 @@ export function YoutubePlayer() {
   const reportEmbedErrorRef = useRef(reportEmbedError)
   const track = player.currentTrackId ? library.tracks[player.currentTrackId] : null
   const youtubeId = track?.youtubeId
-  const embedBlocked = track?.matchStatus === 'embed_unavailable' || track?.matchStatus === 'unmatched'
+  // Only hard-block unmatched (no video). Prior embed_unavailable is device-local —
+  // retry the embed so a friend's bot-check doesn't kill playback forever.
+  const embedBlocked = !youtubeId || track?.matchStatus === 'unmatched'
 
   wantPlayRef.current = player.isPlaying
   skipNextRef.current = skipNext
@@ -90,7 +93,7 @@ export function YoutubePlayer() {
       botWallTimer.current = window.setTimeout(() => {
         if (cancelled || sawPlayingRef.current || !wantPlayRef.current) return
         reportEmbedErrorRef.current(
-          'YouTube просит войти в аккаунт (проверка «не бот»). Это ограничение YouTube — открой ролик на YouTube или войди в Google в этом браузере',
+          'YouTube на этом устройстве просит проверку (не бот / cookies) — это не библиотека Sink. Открой на YouTube или войди в Google здесь',
         )
       }, BOT_WALL_MS)
     }
@@ -215,7 +218,9 @@ export function YoutubePlayer() {
       const delay = Math.min(4000, 400 * 2 ** Math.min(failures, 3))
       if (failureTimer.current) window.clearTimeout(failureTimer.current)
       failureTimer.current = window.setTimeout(() => {
-        reportEmbedErrorRef.current('Не удалось загрузить видео YouTube')
+        reportEmbedErrorRef.current(
+          'Не удалось встроить видео YouTube на этом устройстве — не библиотека Sink',
+        )
       }, delay)
     }
 

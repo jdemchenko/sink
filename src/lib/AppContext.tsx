@@ -270,7 +270,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               queue: playable,
               isPlaying: Boolean(first?.youtubeId),
               positionSec: 0,
-              videoOpen: Boolean(first?.youtubeId),
+              // Don't reopen the dock if the user hid it earlier.
+              videoOpen: Boolean(first?.youtubeId) && (p.videoOpen || !p.currentTrackId),
               embedError: null,
               skipFailures: 0,
             }
@@ -313,7 +314,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       queue: queue.length ? queue : [track.id],
       isPlaying: embedOk,
       positionSec: 0,
-      videoOpen: embedOk,
+      // Open dock only on the first play in a session, or if it was already open.
+      // After the user hits «Скрыть», keep it closed until they open it manually.
+      videoOpen: embedOk && (prev.videoOpen || !prev.currentTrackId),
       embedError:
         track.matchStatus === 'unmatched'
           ? 'Для этого трека нет видео на YouTube'
@@ -358,8 +361,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         currentTrackId: next,
         positionSec: 0,
         isPlaying: true,
-        // Keep the dock available so the iframe can actually start the next video.
-        videoOpen: true,
         embedError: null,
         // intentional user skip resets failure streak
         skipFailures: 0,
@@ -377,7 +378,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         currentTrackId: prevId,
         positionSec: 0,
         isPlaying: true,
-        videoOpen: true,
         embedError: null,
         skipFailures: 0,
       }
@@ -435,7 +435,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
           currentTrackId: next,
           positionSec: 0,
           isPlaying: true,
-          videoOpen: true,
         }
       }
 

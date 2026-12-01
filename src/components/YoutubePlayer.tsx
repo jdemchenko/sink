@@ -235,8 +235,10 @@ export function YoutubePlayer() {
     }
   }, [player.skipFailures, player.isPlaying, setPlaying])
 
+  // Keep the iframe mounted even when the dock is closed so the next track can
+  // keep playing; visibility is handled by `.yt-dock` CSS, not the HTML hidden attr.
   return (
-    <div className="yt-player-host" hidden={!player.videoOpen}>
+    <div className="yt-player-host">
       <div ref={hostRef} className="yt-player-host__el" />
     </div>
   )

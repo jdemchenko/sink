@@ -50,6 +50,10 @@ type AppContextValue = {
   skipNext: () => void
   skipPrev: () => void
   setPosition: (sec: number) => void
+  /** Seek within the current track (UI scrubber → YouTube seekTo). */
+  seekTo: (sec: number) => void
+  /** YoutubePlayer registers the live IFrame seekTo bridge. */
+  registerYtSeek: (fn: ((sec: number) => void) | null) => void
   reportEmbedError: (message: string) => void
   clearEmbedError: () => void
 }
@@ -87,6 +91,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [activeImport, setActiveImport] = useState<ImportJobClient | null>(null)
   const [importBusy, setImportBusy] = useState(false)
   const importRunRef = useRef(0)
+  const ytSeekRef = useRef<((sec: number) => void) | null>(null)
 
   useEffect(() => {
     saveLibrary(library)
@@ -448,6 +453,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPlayer((prev) => ({ ...prev, positionSec: sec }))
   }, [])
 
+  const registerYtSeek = useCallback((fn: ((sec: number) => void) | null) => {
+    ytSeekRef.current = fn
+  }, [])
+
+  const seekTo = useCallback((sec: number) => {
+    const next = Math.max(0, Number.isFinite(sec) ? sec : 0)
+    setPlayer((prev) => ({ ...prev, positionSec: next }))
+    try {
+      ytSeekRef.current?.(next)
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
   const clearEmbedError = useCallback(() => {
     setPlayer((prev) => ({ ...prev, embedError: null, skipFailures: 0 }))
   }, [])
@@ -537,6 +556,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       skipNext,
       skipPrev,
       setPosition,
+      seekTo,
+      registerYtSeek,
       reportEmbedError,
       clearEmbedError,
     }),
@@ -566,6 +587,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       skipNext,
       skipPrev,
       setPosition,
+      seekTo,
+      registerYtSeek,
       reportEmbedError,
       clearEmbedError,
     ],

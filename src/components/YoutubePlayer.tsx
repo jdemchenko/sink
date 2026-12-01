@@ -34,7 +34,8 @@ function loadYoutubeApi(): Promise<void> {
  * Never appends recommendations to the queue.
  */
 export function YoutubePlayer() {
-  const { library, player, setPlaying, setPosition, reportEmbedError, skipNext } = useApp()
+  const { library, player, setPlaying, setPosition, registerYtSeek, reportEmbedError, skipNext } =
+    useApp()
   const hostRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<any>(null)
   const videoIdRef = useRef<string | null>(null)
@@ -54,6 +55,22 @@ export function YoutubePlayer() {
   skipNextRef.current = skipNext
   setPlayingRef.current = setPlaying
   reportEmbedErrorRef.current = reportEmbedError
+
+  // Bridge PlayerChrome scrubber → IFrame API seekTo (allowSeekAhead=true).
+  useEffect(() => {
+    registerYtSeek((sec) => {
+      const p = playerRef.current
+      if (!p?.seekTo) return
+      try {
+        const dur = Number(p.getDuration?.()) || 0
+        const target = dur > 0 ? Math.min(Math.max(0, sec), Math.max(0, dur - 0.05)) : Math.max(0, sec)
+        p.seekTo(target, true)
+      } catch {
+        /* ignore */
+      }
+    })
+    return () => registerYtSeek(null)
+  }, [registerYtSeek])
 
   useEffect(() => {
     let cancelled = false

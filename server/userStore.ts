@@ -23,6 +23,47 @@ export type StoredTrack = {
   artworkUrl?: string
   sourceUrl?: string
   platform?: string
+  lyrics?: string
+}
+
+const MAX_LYRICS_LENGTH = 20_000
+
+function stripControlChars(input: string): string {
+  let out = ''
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i)
+    if (code === 9 || code === 10 || (code >= 32 && code !== 127)) {
+      out += input[i]
+    }
+  }
+  return out
+}
+
+function normalizeLyrics(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const cleaned = stripControlChars(value.replace(/\r\n?/g, '\n')).trim()
+  if (!cleaned) return undefined
+  return cleaned.length > MAX_LYRICS_LENGTH ? cleaned.slice(0, MAX_LYRICS_LENGTH).trimEnd() : cleaned
+}
+
+function sanitizeTrack(track: StoredTrack): StoredTrack {
+  const lyrics = normalizeLyrics(track.lyrics)
+  if (lyrics) return { ...track, lyrics }
+  if ('lyrics' in track) {
+    const rest = { ...track }
+    delete rest.lyrics
+    return rest
+  }
+  return track
+}
+
+function sanitizeTracks(tracks: Record<string, StoredTrack> | undefined): Record<string, StoredTrack> {
+  const out: Record<string, StoredTrack> = {}
+  for (const [id, track] of Object.entries(tracks || {})) {
+    if (!track || typeof track !== 'object') continue
+    out[id] = sanitizeTrack(track)
+  }
+  return out
 }
 
 export type StoredPlaylist = {
@@ -151,6 +192,7 @@ export async function saveLibrary(
   telegramId: number,
   library: { playlists: StoredPlaylist[]; tracks: Record<string, StoredTrack> },
 ): Promise<StoredLibrary> {
+  const tracks = sanitizeTracks(library.tracks)
   const rows = await sql<LibraryRow>(
     `insert into libraries (telegram_id, playlists, tracks, updated_at)
      values ($1, $2::jsonb, $3::jsonb, now())
@@ -159,7 +201,7 @@ export async function saveLibrary(
        tracks = excluded.tracks,
        updated_at = now()
      returning telegram_id, playlists, tracks, updated_at`,
-    [telegramId, JSON.stringify(library.playlists || []), JSON.stringify(library.tracks || {})],
+    [telegramId, JSON.stringify(library.playlists || []), JSON.stringify(tracks)],
   )
   return mapLibrary(rows[0])
 }
@@ -170,7 +212,21 @@ export async function mergeGuestLibrary(
   guest: { playlists: StoredPlaylist[]; tracks: Record<string, StoredTrack> },
 ): Promise<StoredLibrary> {
   const current = await getLibrary(telegramId)
-  const tracks = { ...current.tracks, ...(guest.tracks || {}) }
+  const tracks = sanitizeTracks(current.tracks)
+  for (const [id, rawGuestTrack] of Object.entries(guest.tracks || {})) {
+    if (!rawGuestTrack || typeof rawGuestTrack !== 'object') continue
+    const guestTrack = sanitizeTrack(rawGuestTrack)
+    const existing = tracks[id]
+    if (!existing) {
+      tracks[id] = guestTrack
+      continue
+    }
+    const mergedLyrics = existing.lyrics || guestTrack.lyrics
+    const merged: StoredTrack = { ...existing, ...guestTrack }
+    if (mergedLyrics) merged.lyrics = mergedLyrics
+    else delete merged.lyrics
+    tracks[id] = merged
+  }
   const byId = new Map<string, StoredPlaylist>()
   for (const pl of current.playlists) byId.set(pl.id, pl)
   for (const pl of guest.playlists || []) {

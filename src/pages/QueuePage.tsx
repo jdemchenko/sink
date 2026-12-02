@@ -6,7 +6,7 @@ import { useApp } from '../lib/AppContext'
 import '../components/ui.css'
 
 export function QueuePage() {
-  const { library, player, playTrack, toggleShuffle } = useApp()
+  const { library, player, playTrack, toggleShuffle, lyricsTrackId, openLyrics } = useApp()
   // C3: queue page always shows the actual playback order.
   const tracks = player.queue.map((id) => library.tracks[id]).filter(Boolean)
   const sharedArt = useMemo(() => sharedArtworkUrls(tracks), [tracks])
@@ -44,25 +44,35 @@ export function QueuePage() {
             const isCurrent = track.id === player.currentTrackId
             return (
               <li key={`${track.id}-${index}`}>
-                <button
-                  type="button"
-                  className="track-row"
-                  onClick={() => track.youtubeId && playTrack(track, player.orderedQueue.length ? player.orderedQueue : player.queue)}
-                  disabled={!track.youtubeId}
-                  aria-current={isCurrent ? 'true' : undefined}
-                >
-                  <CoverThumb url={artworkForTrack(track, sharedArt)} />
-                  <span className="track-row__meta">
-                    <span className="track-row__title">
-                      {isCurrent ? '▶ ' : ''}
-                      {track.title}
+                <div className="track-row-wrap">
+                  <button
+                    type="button"
+                    className="track-row"
+                    onClick={() => track.youtubeId && playTrack(track, player.orderedQueue.length ? player.orderedQueue : player.queue)}
+                    disabled={!track.youtubeId}
+                    aria-current={isCurrent ? 'true' : undefined}
+                  >
+                    <CoverThumb url={artworkForTrack(track, sharedArt)} />
+                    <span className="track-row__meta">
+                      <span className="track-row__title">
+                        {isCurrent ? '▶ ' : ''}
+                        {track.title}
+                      </span>
+                      <span className="track-row__sub">
+                        {track.artist}
+                        {track.matchStatus === 'unmatched' ? ' · нет на YouTube' : ''}
+                      </span>
                     </span>
-                    <span className="track-row__sub">
-                      {track.artist}
-                      {track.matchStatus === 'unmatched' ? ' · нет на YouTube' : ''}
-                    </span>
-                  </span>
-                </button>
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn--ghost track-row__lyrics ${track.lyrics ? 'has-lyrics' : ''} ${lyricsTrackId === track.id ? 'is-active' : ''}`}
+                    aria-label={`Слова: ${track.title}`}
+                    onClick={() => openLyrics(track.id)}
+                  >
+                    Слова
+                  </button>
+                </div>
               </li>
             )
           })}

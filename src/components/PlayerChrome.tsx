@@ -13,6 +13,7 @@ type Props = {
   positionSec: number
   queueCount: number
   videoOpen: boolean
+  lyricsOpen: boolean
   embedError: string | null
   onTogglePlay: () => void
   onPrev: () => void
@@ -21,6 +22,7 @@ type Props = {
   onToggleRepeat: () => void
   onToggleVideo: () => void
   onCloseVideo: () => void
+  onToggleLyrics: () => void
   onSeek: (sec: number) => void
   onOpenQueue: () => void
   onClearError: () => void
@@ -41,6 +43,7 @@ export function PlayerChrome({
   positionSec,
   queueCount,
   videoOpen,
+  lyricsOpen,
   embedError,
   onTogglePlay,
   onPrev,
@@ -49,6 +52,7 @@ export function PlayerChrome({
   onToggleRepeat,
   onToggleVideo,
   onCloseVideo,
+  onToggleLyrics,
   onSeek,
   onOpenQueue,
   onClearError,
@@ -238,6 +242,15 @@ export function PlayerChrome({
             <span className="player-chrome__time">
               {formatTime(positionSec)} / {formatTime(duration)}
             </span>
+            <button
+              type="button"
+              className={`player-chrome__lyrics ${lyricsOpen ? 'is-active' : ''} ${track?.lyrics ? 'has-lyrics' : ''}`}
+              onClick={onToggleLyrics}
+              disabled={!track}
+              aria-pressed={lyricsOpen}
+            >
+              Слова
+            </button>
             <button type="button" className="player-chrome__queue" onClick={onOpenQueue}>
               Очередь · {queueCount}
             </button>

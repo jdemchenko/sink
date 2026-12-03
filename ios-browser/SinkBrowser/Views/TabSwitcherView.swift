@@ -164,104 +164,118 @@ private struct TabCardView: View {
     let onClose: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Card Header
-            HStack(spacing: 6) {
-                if tab.isPlayingMedia {
-                    Image(systemName: "speaker.wave.2.fill")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(SinkTheme.tealBright)
-                } else {
-                    Image(systemName: tab.isStartPage ? "sparkles" : (tab.isSecureHTTPS ? "lock.fill" : "globe"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-
-                Text(tab.title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .foregroundStyle(.primary)
-
-                Spacer(minLength: 2)
-
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(Color.primary.opacity(0.08), in: Circle())
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Закрыть вкладку \(tab.title)")
-            }
-            .padding(.leading, 10)
-            .padding(.trailing, 4)
-            .padding(.vertical, 4)
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
-
-            Divider()
-
-            // Preview Area
-            ZStack {
-                if let snapshot = tab.snapshot {
-                    Image(uiImage: snapshot)
-                        .resizable()
-                        .scaledToFill()
-                } else if tab.isStartPage {
-                    ZStack {
-                        SinkTheme.brandGradient
-                        VStack(spacing: 6) {
-                            SinkWaveGlyph(size: 32, color: SinkTheme.tealSoft)
-                            Text("Стартовая")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.85))
-                        }
-                    }
-                } else {
-                    ZStack {
-                        Color(uiColor: .tertiarySystemGroupedBackground)
-                        VStack(spacing: 6) {
-                            Image(systemName: "globe")
-                                .font(.title2)
-                                .foregroundStyle(SinkTheme.teal)
-                            Text(tab.displayHost)
+        ZStack(alignment: .topTrailing) {
+            // Selectable tab card kept strictly separate from the close button so neither
+            // card selection nor `.contextMenu` can ever swallow a tap on `×`.
+            Button(action: onSelect) {
+                VStack(spacing: 0) {
+                    // Card Header (reserves trailing 44pt for the independent close button)
+                    HStack(spacing: 6) {
+                        if tab.isPlayingMedia {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(SinkTheme.tealBright)
+                        } else {
+                            Image(systemName: tab.isStartPage ? "sparkles" : (tab.isSecureHTTPS ? "lock.fill" : "globe"))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 8)
+                        }
+
+                        Text(tab.title)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .foregroundStyle(.primary)
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 10)
+                    .padding(.trailing, 44)
+                    .frame(height: 44)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground))
+
+                    Divider()
+
+                    // Preview Area
+                    ZStack {
+                        if let snapshot = tab.snapshot {
+                            Image(uiImage: snapshot)
+                                .resizable()
+                                .scaledToFill()
+                        } else if tab.isStartPage {
+                            ZStack {
+                                SinkTheme.brandGradient
+                                VStack(spacing: 6) {
+                                    SinkWaveGlyph(size: 32, color: SinkTheme.tealSoft)
+                                    Text("Стартовая")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.85))
+                                }
+                            }
+                        } else {
+                            ZStack {
+                                Color(uiColor: .tertiarySystemGroupedBackground)
+                                VStack(spacing: 6) {
+                                    Image(systemName: "globe")
+                                        .font(.title2)
+                                        .foregroundStyle(SinkTheme.teal)
+                                    Text(tab.displayHost)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 8)
+                                }
+                            }
                         }
                     }
+                    .frame(height: 146)
+                    .clipped()
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(
+                        isSelected
+                            ? (tab.isPrivate ? SinkTheme.privatePurple : SinkTheme.tealBright)
+                            : Color.primary.opacity(0.1),
+                        lineWidth: isSelected ? 2.5 : 1
+                    )
+                    .allowsHitTesting(false)
+            )
+            .contextMenu {
+                Button(action: onSelect) {
+                    Label("Открыть вкладку", systemImage: "arrow.up.forward.app")
+                }
+                if tab.url != nil {
+                    Button(action: onCopyURL) {
+                        Label("Скопировать ссылку", systemImage: "doc.on.doc")
+                    }
+                }
+                Button(role: .destructive, action: onClose) {
+                    Label("Закрыть вкладку", systemImage: "xmark")
                 }
             }
-            .frame(height: 150)
-            .clipped()
+
+            // Independent 44x44pt close button placed ABOVE the card button and OUTSIDE
+            // its `.contextMenu` / rounded clip shape for reliable single-tap dismissal.
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onClose()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Color.primary.opacity(0.1), in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Закрыть вкладку \(tab.title)")
+            .zIndex(2)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? (tab.isPrivate ? SinkTheme.privatePurple : SinkTheme.tealBright)
-                        : Color.primary.opacity(0.1),
-                    lineWidth: isSelected ? 2.5 : 1
-                )
-        )
         .shadow(color: .black.opacity(0.08), radius: 6, y: 3)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
-        .contextMenu {
-            Button(action: onSelect) {
-                Label("Открыть вкладку", systemImage: "arrow.up.forward.app")
-            }
-            if tab.url != nil {
-                Button(action: onCopyURL) {
-                    Label("Скопировать ссылку", systemImage: "doc.on.doc")
-                }
-            }
-            Button(role: .destructive, action: onClose) {
-                Label("Закрыть вкладку", systemImage: "xmark")
-            }
-        }
     }
 }

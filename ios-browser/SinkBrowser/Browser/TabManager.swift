@@ -89,6 +89,9 @@ final class TabManager: ObservableObject {
     }
 
     func closeTab(_ tab: BrowserTab) {
+        let sourceList = tab.isPrivate ? privateTabs : regularTabs
+        guard sourceList.contains(where: { $0.id == tab.id }) else { return }
+
         if !tab.isPrivate, let url = tab.url {
             recentlyClosed.insert(ClosedTabRecord(url: url, title: tab.title, closedAt: Date()), at: 0)
             if recentlyClosed.count > 20 {

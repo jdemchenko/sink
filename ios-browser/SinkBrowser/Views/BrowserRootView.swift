@@ -31,9 +31,9 @@ struct BrowserRootView: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            // Persistent keep-alive host for Sink's WKWebView behind the opaque browser chrome.
-            // Keeps a full viewport frame at opacity 1.0 attached to UIWindow whenever the user is NOT
-            // viewing the "Веб-Синк" tab, so iOS WebKit never suspends/pauses Sink's audio or YouTube iframe.
+            // Persistent keep-alive host for Sink's embedded WKWebView behind the opaque browser chrome.
+            // Keeps a full viewport frame at opacity 1.0 attached to UIWindow so iOS WebKit never
+            // suspends/pauses Sink's audio or YouTube iframe.
             if shouldHostSinkInBackground {
                 SinkBackgroundHostView(sink: sink)
                     .allowsHitTesting(false)
@@ -69,7 +69,13 @@ struct BrowserRootView: View {
                             withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                                 settings.showFloatingSinkMiniPlayer = false
                             }
-                            coordinator.showToast("Мини-плеер скрыт")
+                            coordinator.showToast("Мини-плеер скрыт · вернуть через кнопку Синка")
+                        },
+                        onCloseAndStop: {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                sink.stopAndClearActiveTrack()
+                            }
+                            coordinator.showToast("Плеер остановлен")
                         }
                     )
                     .padding(.top, 4)
@@ -271,9 +277,8 @@ private struct ActiveTabViewportView: View {
     }
 }
 
-/// Keeps Sink's `WKWebView` attached to the active `UIWindow` hierarchy with a real viewport size
-/// behind the browser chrome whenever the "Веб-Синк" tab isn't visible, preventing iOS WebKit
-/// from suspending or auto-pausing Sink's audio/YouTube iframe.
+/// Keeps Sink's embedded `WKWebView` attached to the active `UIWindow` hierarchy with a real viewport size
+/// behind the browser chrome so iOS WebKit never suspends or auto-pauses Sink's audio/YouTube iframe.
 private struct SinkBackgroundHostView: UIViewRepresentable {
     @ObservedObject var sink: SinkExtensionController
 

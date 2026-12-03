@@ -5,6 +5,8 @@ struct SinkExtensionSheetView: View {
     @ObservedObject var sink: SinkExtensionController
     @ObservedObject var settings: BrowserSettings
     @Environment(\.dismiss) private var dismiss
+    @State private var isInSheetBarHidden: Bool = false
+    @State private var inSheetBarDragOffset: CGFloat = 0
 
     private func shortTitle(for tab: SinkExtensionController.ExtensionTab) -> String {
         switch tab {
@@ -83,13 +85,16 @@ struct SinkExtensionSheetView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Compact in-sheet Now Playing bar while browsing Library or Import
+                // Compact in-sheet Now Playing bar while browsing Library or Import (hideable by button or swipe-down)
                 if (sink.selectedTab == .library || sink.selectedTab == .importLink),
+                   !isInSheetBarHidden,
                    let track = sink.currentTrack {
                     Divider()
                     inSheetNowPlayingBar(track: track)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(.spring(response: 0.25, dampingFraction: 0.88), value: isInSheetBarHidden)
             .background(SinkTheme.surfaceGrouped)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -111,6 +116,15 @@ struct SinkExtensionSheetView: View {
                                     settings.showFloatingSinkMiniPlayer ? "Скрыть мини-плеер в браузере" : "Показать мини-плеер в браузере",
                                     systemImage: settings.showFloatingSinkMiniPlayer ? "eye.slash" : "eye"
                                 )
+                            }
+                            if isInSheetBarHidden && sink.hasActiveTrack {
+                                Button {
+                                    withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                                        isInSheetBarHidden = false
+                                    }
+                                } label: {
+                                    Label("Показать нижнюю панель плеера", systemImage: "rectangle.bottomthird.inset.filled")
+                                }
                             }
                             Button {
                                 sink.reloadSinkWebView()
@@ -201,10 +215,63 @@ struct SinkExtensionSheetView: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Следующий трек")
+
+                Button {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                        isInSheetBarHidden = true
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(Color.primary.opacity(0.08), in: Circle())
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Скрыть нижний плеер")
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(.bar)
+        .offset(y: inSheetBarDragOffset)
+        .opacity(Double(max(0.35, 1.0 - (inSheetBarDragOffset / 90.0))))
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    guard value.translation.height > 0,
+                          abs(value.translation.height) > abs(value.translation.width) * 1.1
+                    else { return }
+                    inSheetBarDragOffset = min(80, value.translation.height)
+                }
+                .onEnded { value in
+                    guard inSheetBarDragOffset > 0 else { return }
+                    if value.translation.height > 24 || value.predictedEndTranslation.height > 48 {
+                        inSheetBarDragOffset = 0
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                            isInSheetBarHidden = true
+                        }
+                    } else {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+                            inSheetBarDragOffset = 0
+                        }
+                    }
+                }
+        )
+        .contextMenu {
+            Button {
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.88)) {
+                    isInSheetBarHidden = true
+                }
+            } label: {
+                Label("Скрыть нижний плеер", systemImage: "chevron.down.circle")
+            }
+            Button(role: .destructive) {
+                sink.stopAndClearActiveTrack()
+            } label: {
+                Label("Закрыть и остановить", systemImage: "stop.circle")
+            }
+        }
     }
 }

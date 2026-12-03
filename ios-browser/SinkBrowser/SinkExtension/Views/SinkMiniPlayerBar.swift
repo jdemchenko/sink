@@ -1,10 +1,12 @@
 import SwiftUI
+import UIKit
 
 struct SinkMiniPlayerBar: View {
     @ObservedObject var sink: SinkExtensionController
     let backgroundAudioEnabled: Bool
     let onTapExpand: () -> Void
     let onHide: () -> Void
+    let onCloseAndStop: () -> Void
 
     @State private var dragOffset: CGFloat = 0
 
@@ -13,10 +15,22 @@ struct SinkMiniPlayerBar: View {
         return min(1, max(0, sink.player.positionSec / track.durationSec))
     }
 
+    private func triggerHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
+        let gen = UIImpactFeedbackGenerator(style: style)
+        gen.impactOccurred()
+    }
+
     var body: some View {
         if let track = sink.currentTrack {
             VStack(spacing: 0) {
-                HStack(spacing: 12) {
+                // Subtle grab handle making swipe-down-to-hide immediately discoverable
+                Capsule()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: 34, height: 3.5)
+                    .padding(.top, 5)
+                    .padding(.bottom, 1)
+
+                HStack(spacing: 10) {
                     Button(action: onTapExpand) {
                         HStack(spacing: 10) {
                             artworkThumb(url: track.effectiveArtworkURL)
@@ -48,17 +62,19 @@ struct SinkMiniPlayerBar: View {
 
                     HStack(spacing: 4) {
                         Button {
+                            triggerHaptic(.light)
                             sink.prevTrack()
                         } label: {
                             Image(systemName: "backward.end.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.9))
-                                .frame(width: 34, height: 36)
+                                .frame(width: 32, height: 36)
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Предыдущий трек")
 
                         Button {
+                            triggerHaptic(.medium)
                             sink.togglePlay()
                         } label: {
                             Image(systemName: sink.player.isPlaying ? "pause.fill" : "play.fill")
@@ -70,6 +86,7 @@ struct SinkMiniPlayerBar: View {
                         .accessibilityLabel(sink.player.isPlaying ? "Пауза" : "Играть")
 
                         Button {
+                            triggerHaptic(.light)
                             sink.nextTrack()
                         } label: {
                             Image(systemName: "forward.end.fill")
@@ -80,19 +97,25 @@ struct SinkMiniPlayerBar: View {
                         }
                         .accessibilityLabel("Следующий трек")
 
-                        Button(action: onHide) {
-                            Image(systemName: "chevron.down")
+                        Button {
+                            triggerHaptic(.light)
+                            onHide()
+                        } label: {
+                            Image(systemName: "xmark")
                                 .font(.caption.weight(.bold))
-                                .foregroundStyle(.white.opacity(0.65))
-                                .frame(width: 28, height: 36)
+                                .foregroundStyle(.white.opacity(0.92))
+                                .frame(width: 28, height: 28)
+                                .background(Color.white.opacity(0.15), in: Circle())
+                                .frame(width: 36, height: 36)
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Скрыть мини-плеер")
                     }
                 }
                 .padding(.leading, 12)
-                .padding(.trailing, 8)
-                .padding(.vertical, 8)
+                .padding(.trailing, 6)
+                .padding(.top, 4)
+                .padding(.bottom, 8)
 
                 // Thin progress bar along bottom edge
                 GeometryReader { geo in
@@ -119,18 +142,20 @@ struct SinkMiniPlayerBar: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 4)
             .offset(y: dragOffset)
-            .opacity(Double(max(0.35, 1.0 - (dragOffset / 120.0))))
-            .gesture(
-                DragGesture(minimumDistance: 12)
+            .opacity(Double(max(0.35, 1.0 - (dragOffset / 110.0))))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 10)
                     .onChanged { value in
                         guard value.translation.height > 0,
-                              abs(value.translation.height) > abs(value.translation.width)
+                              abs(value.translation.height) > abs(value.translation.width) * 1.1
                         else { return }
-                        dragOffset = min(90, value.translation.height)
+                        dragOffset = min(96, value.translation.height)
                     }
                     .onEnded { value in
-                        let shouldHide = value.translation.height > 28 || value.predictedEndTranslation.height > 56
+                        guard dragOffset > 0 else { return }
+                        let shouldHide = value.translation.height > 26 || value.predictedEndTranslation.height > 52
                         if shouldHide {
+                            triggerHaptic(.light)
                             dragOffset = 0
                             onHide()
                         } else {
@@ -146,6 +171,9 @@ struct SinkMiniPlayerBar: View {
                 }
                 Button(action: onHide) {
                     Label("Скрыть мини-плеер", systemImage: "chevron.down.circle")
+                }
+                Button(role: .destructive, action: onCloseAndStop) {
+                    Label("Закрыть и остановить", systemImage: "stop.circle")
                 }
             }
             .transition(.move(edge: .bottom).combined(with: .opacity))

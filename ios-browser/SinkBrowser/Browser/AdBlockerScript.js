@@ -52,6 +52,25 @@
     'ad.mail.ru',
     'r.mradx.net',
     'ads.adfox.ru',
+    'advmaker.net',
+    'advmaker.ru',
+    'videoroll.net',
+    'videonow.ru',
+    'adwise.agency',
+    'adforce.ru',
+    'beseed.ru',
+    'pladform.ru',
+    'trafmag.com',
+    'kadam.net',
+    'octoclick.com',
+    'adskeeper.com',
+    'adskeeper.co.uk',
+    'clickstar.me',
+    'dao.ad',
+    'vidoomy.com',
+    'aniview.com',
+    'springserve.com',
+    'vidazoo.com',
   ];
 
   function isYouTubeHost() {
@@ -60,6 +79,13 @@
       host.endsWith('.youtube.com') ||
       host === 'youtube-nocookie.com' ||
       host.endsWith('.youtube-nocookie.com')
+    );
+  }
+
+  function isHDRezkaOrStreamingHost() {
+    return (
+      /(^|\.)(hdrezka|rezka|rezka-ua)\.[a-z0-9-]+$/i.test(host) ||
+      /(^|\.)(voidboost|hdvb|collaps|kodik|alloha|cdnmovies|bazon|ashdi|videocdn)\.[a-z0-9-]+$/i.test(host)
     );
   }
 
@@ -570,6 +596,296 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 2.5. Streaming Video / HDRezka Pre-Roll & VAST Blocker
+  // ---------------------------------------------------------------------------
+  const EMPTY_VAST_XML = '<?xml version="1.0" encoding="UTF-8"?><VAST version="3.0"></VAST>';
+  const PLAYERJS_AD_KEYS = [
+    'preroll',
+    'midroll',
+    'postroll',
+    'pauseroll',
+    'vast',
+    'vast_url',
+    'vast_timeout',
+    'vast_skip',
+    'ad',
+    'ads',
+    'advertising',
+    'preroll_url',
+    'midroll_url',
+    'postroll_url',
+    'pauseroll_url',
+    'ima',
+    'vpaid',
+  ];
+
+  function isVastOrPrerollUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return false;
+    try {
+      const parsed = new URL(rawUrl, location.href);
+      const h = parsed.hostname.toLowerCase();
+      if (matchesAdHost(parsed.href)) return true;
+      const pathAndQuery = (parsed.pathname + parsed.search).toLowerCase();
+      if (
+        /(\/|_|-|\?|&)(vast|vpaid|preroll|midroll|postroll|pauseroll|adtag|ad_tag|adroll|video_ad|videoads?)(\.|\/|_|-|\?|&|=|$)/i.test(
+          pathAndQuery
+        )
+      ) {
+        return true;
+      }
+      if (/\.xml($|\?)/i.test(pathAndQuery) && /(ad|vast|roll|ima|vpaid|banner)/i.test(h + pathAndQuery)) {
+        return true;
+      }
+    } catch {
+      /* ignore */
+    }
+    return false;
+  }
+
+  function stripPlayerJSAdConfig(config) {
+    if (!state.enabled || !config || typeof config !== 'object') return config;
+    const cleaned = Array.isArray(config) ? config.slice() : Object.assign({}, config);
+    for (let i = 0; i < PLAYERJS_AD_KEYS.length; i++) {
+      const k = PLAYERJS_AD_KEYS[i];
+      if (k in cleaned) {
+        delete cleaned[k];
+      }
+    }
+    if (cleaned.settings && typeof cleaned.settings === 'object') {
+      cleaned.settings = stripPlayerJSAdConfig(cleaned.settings);
+    }
+    if (cleaned.player && typeof cleaned.player === 'object') {
+      cleaned.player = stripPlayerJSAdConfig(cleaned.player);
+    }
+    return cleaned;
+  }
+
+  function wrapPlayerConstructor(globalName) {
+    let rawCtor = window[globalName];
+    const makeWrapper = (ctor) => {
+      if (typeof ctor !== 'function' || ctor.__sinkAdWrapped) return ctor;
+      const Wrapped = function SinkPlayerWrapper(config) {
+        const args = Array.prototype.slice.call(arguments);
+        if (state.enabled && args.length > 0 && args[0] && typeof args[0] === 'object') {
+          args[0] = stripPlayerJSAdConfig(args[0]);
+        }
+        if (new.target) {
+          return Reflect.construct(ctor, args, new.target === Wrapped ? ctor : new.target);
+        }
+        return ctor.apply(this, args);
+      };
+      Wrapped.prototype = ctor.prototype;
+      Object.setPrototypeOf(Wrapped, ctor);
+      Wrapped.__sinkAdWrapped = true;
+      return Wrapped;
+    };
+
+    try {
+      if (typeof rawCtor === 'function') {
+        rawCtor = makeWrapper(rawCtor);
+      }
+      Object.defineProperty(window, globalName, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return rawCtor;
+        },
+        set(next) {
+          rawCtor = typeof next === 'function' ? makeWrapper(next) : next;
+        },
+      });
+    } catch {
+      /* ignore if non-configurable */
+    }
+  }
+
+  function stripHDRezkaAjaxPayload(payload) {
+    if (!state.enabled || !payload || typeof payload !== 'object') return payload;
+    const result = Array.isArray(payload) ? payload.slice() : Object.assign({}, payload);
+    for (let i = 0; i < PLAYERJS_AD_KEYS.length; i++) {
+      const k = PLAYERJS_AD_KEYS[i];
+      if (k in result) {
+        delete result[k];
+      }
+    }
+    return result;
+  }
+
+  function trySkipStreamingPrerollDOM() {
+    if (!state.enabled) return;
+    // Click any visible Russian/English "Skip Ad" / "Пропустить рекламу" button inside streaming players.
+    const skipCandidates = document.querySelectorAll(
+      '[class*="skip" i], [id*="skip" i], [class*="preroll" i] button, [class*="vast" i] button, .vjs-ad-playing button'
+    );
+    for (let i = 0; i < skipCandidates.length; i++) {
+      const el = skipCandidates[i];
+      if (!el || el.offsetParent === null) continue;
+      const text = (el.textContent || el.getAttribute('aria-label') || '').trim();
+      if (
+        /^(пропустить(\s+рекламу)?|skip(\s+ad)?|закрыть\s+рекламу|close\s+ad)$/i.test(text) ||
+        (/пропустить|skip\s*ad/i.test(text) && text.length <= 32)
+      ) {
+        try {
+          el.click();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    // Fast-end only explicitly-marked ad/preroll <video> elements (never the main movie).
+    const adVideos = document.querySelectorAll(
+      '.vjs-ad-playing video, [class*="preroll" i] video, [id*="preroll" i] video, [class*="vast" i] video, [data-ad="true"] video, video[src*="preroll" i], video[src*="vast" i]'
+    );
+    for (let i = 0; i < adVideos.length; i++) {
+      const v = adVideos[i];
+      if (!v) continue;
+      if (Number.isFinite(v.duration) && v.duration > 0.25 && v.duration < 95) {
+        v.muted = true;
+        if (v.currentTime < v.duration - 0.15) {
+          try {
+            v.currentTime = v.duration - 0.05;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    }
+  }
+
+  function installStreamingVideoGuards() {
+    if (isYouTubeHost()) return;
+
+    // Wrap Playerjs / CDNPlayer on any non-YouTube page (HDRezka & embedded streaming iframes).
+    wrapPlayerConstructor('Playerjs');
+    wrapPlayerConstructor('CDNPlayer');
+
+    if (!isHDRezkaOrStreamingHost()) return;
+
+    // Intercept VAST / VPAID / preroll XML fetches and HDRezka AJAX stream responses.
+    const nativeFetch = window.fetch;
+    if (typeof nativeFetch === 'function') {
+      window.fetch = function sinkStreamingFetch(input, init) {
+        if (!state.enabled) {
+          return nativeFetch.apply(this, arguments);
+        }
+        const url =
+          typeof input === 'string'
+            ? input
+            : input && typeof input.url === 'string'
+            ? input.url
+            : '';
+
+        if (isVastOrPrerollUrl(url)) {
+          return Promise.resolve(
+            new Response(EMPTY_VAST_XML, {
+              status: 200,
+              headers: { 'content-type': 'application/xml; charset=utf-8' },
+            })
+          );
+        }
+
+        const responsePromise = nativeFetch.apply(this, arguments);
+        if (/\/ajax\/get_cdn_series/i.test(url)) {
+          return responsePromise.then(async (response) => {
+            try {
+              const cloned = response.clone();
+              const json = await cloned.json();
+              const cleaned = stripHDRezkaAjaxPayload(json);
+              return new Response(JSON.stringify(cleaned), {
+                status: response.status,
+                statusText: response.statusText,
+                headers: response.headers,
+              });
+            } catch {
+              return response;
+            }
+          });
+        }
+        return responsePromise;
+      };
+    }
+
+    const NativeXHR = window.XMLHttpRequest;
+    if (typeof NativeXHR === 'function') {
+      const origOpen = NativeXHR.prototype.open;
+      const origSend = NativeXHR.prototype.send;
+
+      NativeXHR.prototype.open = function sinkStreamingXHROpen(method, url) {
+        this.__sinkStreamUrl = typeof url === 'string' ? url : String(url || '');
+        return origOpen.apply(this, arguments);
+      };
+
+      NativeXHR.prototype.send = function sinkStreamingXHRSend() {
+        const url = this.__sinkStreamUrl || '';
+        if (state.enabled && isVastOrPrerollUrl(url)) {
+          try {
+            Object.defineProperty(this, 'readyState', { configurable: true, get: () => 4 });
+            Object.defineProperty(this, 'status', { configurable: true, get: () => 200 });
+            Object.defineProperty(this, 'statusText', { configurable: true, get: () => 'OK' });
+            Object.defineProperty(this, 'responseText', { configurable: true, get: () => EMPTY_VAST_XML });
+            Object.defineProperty(this, 'response', { configurable: true, get: () => EMPTY_VAST_XML });
+            Object.defineProperty(this, 'responseXML', {
+              configurable: true,
+              get: () => {
+                try {
+                  return new DOMParser().parseFromString(EMPTY_VAST_XML, 'application/xml');
+                } catch {
+                  return null;
+                }
+              },
+            });
+          } catch {
+            /* ignore */
+          }
+          const self = this;
+          setTimeout(() => {
+            try {
+              if (typeof self.onreadystatechange === 'function') self.onreadystatechange();
+              self.dispatchEvent(new Event('readystatechange'));
+              if (typeof self.onload === 'function') self.onload();
+              self.dispatchEvent(new Event('load'));
+              if (typeof self.onloadend === 'function') self.onloadend();
+              self.dispatchEvent(new Event('loadend'));
+            } catch {
+              /* ignore */
+            }
+          }, 0);
+          return;
+        }
+        return origSend.apply(this, arguments);
+      };
+    }
+
+    // Observe DOM for any fallback pre-roll overlay or Skip Ad button.
+    let observer = null;
+    const ensureStreamingObserver = () => {
+      if (!observer && document.documentElement) {
+        observer = new MutationObserver(() => {
+          if (state.enabled) trySkipStreamingPrerollDOM();
+        });
+        observer.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'style'],
+        });
+      }
+      if (state.enabled) trySkipStreamingPrerollDOM();
+    };
+
+    setInterval(() => {
+      if (state.enabled) trySkipStreamingPrerollDOM();
+    }, 300);
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', ensureStreamingObserver, { once: true });
+    } else {
+      ensureStreamingObserver();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // 3. Toggleable Cosmetic Style Sheet (cleans leftover blank ad frames)
   // ---------------------------------------------------------------------------
   const STYLE_ID = '__sink-adblock-cosmetic-style';
@@ -589,6 +905,24 @@
     'iframe[src*="doubleclick.net"]',
     'iframe[src*="googlesyndication.com"]',
     'iframe[src*="yabs.yandex.ru"]',
+  ].join(', ') + ' { display: none !important; }';
+
+  const HDREZKA_COSMETIC_CSS = [
+    '#branding',
+    'a.b-branding',
+    '.b-branding',
+    '.b-dzen',
+    '.b-post__support',
+    '.b-wrapper__banner',
+    '.b-player__ad',
+    '[id^="preroll"]',
+    '[class*="preroll"]',
+    '.vast-blocker',
+    '.vjs-ad-playing .vjs-ad-overlay',
+    'iframe[src*="videoroll"]',
+    'iframe[src*="advmaker"]',
+    'iframe[src*="videonow"]',
+    'iframe[src*="trafmag"]',
   ].join(', ') + ' { display: none !important; }';
 
   const YT_COSMETIC_CSS = [
@@ -633,9 +967,13 @@
     if (!target) return;
     const style = document.createElement('style');
     style.id = STYLE_ID;
-    style.textContent = isYouTubeHost()
-      ? GENERIC_COSMETIC_CSS + '\n' + YT_COSMETIC_CSS
-      : GENERIC_COSMETIC_CSS;
+    let css = GENERIC_COSMETIC_CSS;
+    if (isYouTubeHost()) {
+      css += '\n' + YT_COSMETIC_CSS;
+    } else if (isHDRezkaOrStreamingHost()) {
+      css += '\n' + HDREZKA_COSMETIC_CSS;
+    }
+    style.textContent = css;
     target.appendChild(style);
   }
 
@@ -676,6 +1014,7 @@
   });
 
   installYouTubeGuards();
+  installStreamingVideoGuards();
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', syncCosmeticStyle, { once: true });
@@ -687,5 +1026,7 @@
     setEnabled,
     isEnabled: () => state.enabled,
     stripYouTubeAds,
+    stripPlayerJSAdConfig,
+    isVastOrPrerollUrl,
   };
 })();

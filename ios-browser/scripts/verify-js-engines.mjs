@@ -1371,6 +1371,135 @@ try {
     assert.equal(localInstalled, false, 'AdBlockerScript MUST NOT activate on 127.0.0.1 local Sink server')
 
     // -----------------------------------------------------------------------
+    // Test 9b: HDRezka (hdrezka.film) pre-roll & VAST ad blocking + toggle
+    // -----------------------------------------------------------------------
+    const rezkaPage = await browser.newPage()
+    await rezkaPage.route('https://hdrezka.film/**', async (route) => {
+      const url = route.request().url()
+      if (url.includes('/ajax/get_cdn_series')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: true,
+            url: '[720p]https://stream.cdn/movie.mp4',
+            preroll: 'https://ads.videoroll.net/vast.xml',
+            midroll: 'https://advmaker.net/midroll.xml',
+            vast: 'https://hdrezka.film/preroll.xml',
+          }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: `<!doctype html><html><head><meta charset="utf-8"><title>HDRezka</title></head><body>
+          <div id="branding">Branding Banner</div>
+          <div class="b-player__ad">Player Ad Banner</div>
+          <div class="preroll-overlay">Preroll Overlay</div>
+          <div id="player"></div>
+          <div class="player-controls"><button id="skip-ru" class="skip-ad-btn">Пропустить рекламу</button></div>
+        </body></html>`,
+      })
+    })
+    await rezkaPage.route('https://ads.videoroll.net/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/xml', body: '<VAST><Ad id="real-ad"/></VAST>' })
+    })
+    await rezkaPage.addInitScript(({ adSrc }) => {
+      window.__SINK_ADBLOCK_CONFIG__ = { enabled: true, blockPopups: true }
+      eval(adSrc)
+    }, { adSrc: adBlockerScript })
+    await rezkaPage.goto('https://hdrezka.film/films/drama/12345-test.html', { waitUntil: 'domcontentloaded' })
+    const rezkaAudit = await rezkaPage.evaluate(async () => {
+      // 1. Playerjs constructor should strip preroll / midroll / vast keys while enabled
+      let capturedCfgOn = null
+      window.Playerjs = function FakePlayerjs(cfg) {
+        capturedCfgOn = cfg
+        this.cfg = cfg
+      }
+      new window.Playerjs({
+        id: 'player',
+        file: 'https://stream.cdn/movie.mp4',
+        preroll: 'https://ads.videoroll.net/vast.xml',
+        midroll: 'https://advmaker.net/mid.xml',
+        vast: 'https://hdrezka.film/vast.xml',
+      })
+
+      // 2. fetch() to VAST / preroll XML must immediately resolve to empty <VAST version="3.0"></VAST>
+      const vastRes = await fetch('https://ads.videoroll.net/vast.xml')
+      const vastTextOn = await vastRes.text()
+
+      // 3. XHR to VAST URL must also resolve to empty VAST XML
+      const xhrVastText = await new Promise((resolve) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('GET', 'https://hdrezka.film/ad/preroll.xml')
+        xhr.onload = () => resolve(xhr.responseText)
+        xhr.send()
+      })
+
+      // 4. /ajax/get_cdn_series must strip preroll/midroll/vast while preserving movie url
+      const ajaxRes = await fetch('https://hdrezka.film/ajax/get_cdn_series', { method: 'POST' })
+      const ajaxJson = await ajaxRes.json()
+
+      // 5. Cosmetic CSS hides #branding and .b-player__ad when ON
+      const brandingDisplayOn = getComputedStyle(document.getElementById('branding')).display
+
+      // 6. Skip button ("Пропустить рекламу") gets auto-clicked
+      let skipRuClicked = false
+      const skipBtn = document.getElementById('skip-ru')
+      skipBtn.addEventListener('click', () => { skipRuClicked = true })
+      await new Promise((r) => setTimeout(r, 400))
+
+      // 7. Live Settings toggle OFF restores Playerjs preroll config, real VAST fetch, and cosmetic CSS
+      window.__sinkAdBlocker.setEnabled(false, true)
+      let capturedCfgOff = null
+      window.Playerjs = function FakePlayerjsOff(cfg) {
+        capturedCfgOff = cfg
+      }
+      new window.Playerjs({
+        id: 'player',
+        file: 'https://stream.cdn/movie.mp4',
+        preroll: 'https://ads.videoroll.net/vast.xml',
+      })
+      const vastResOff = await fetch('https://ads.videoroll.net/vast.xml')
+      const vastTextOff = await vastResOff.text()
+      const brandingDisplayOff = getComputedStyle(document.getElementById('branding')).display
+
+      return {
+        onHasPreroll: 'preroll' in (capturedCfgOn || {}),
+        onHasMidroll: 'midroll' in (capturedCfgOn || {}),
+        onHasVast: 'vast' in (capturedCfgOn || {}),
+        onKeptFile: capturedCfgOn && capturedCfgOn.file,
+        vastTextOn,
+        xhrVastText,
+        ajaxUrl: ajaxJson.url,
+        ajaxHasPreroll: 'preroll' in ajaxJson,
+        ajaxHasVast: 'vast' in ajaxJson,
+        brandingDisplayOn,
+        skipRuClicked,
+        offHasPreroll: 'preroll' in (capturedCfgOff || {}),
+        vastTextOff,
+        brandingDisplayOff,
+      }
+    })
+    await rezkaPage.close()
+
+    assert.equal(rezkaAudit.onHasPreroll, false, 'Playerjs preroll MUST be stripped on hdrezka.film when enabled')
+    assert.equal(rezkaAudit.onHasMidroll, false, 'Playerjs midroll MUST be stripped on hdrezka.film when enabled')
+    assert.equal(rezkaAudit.onHasVast, false, 'Playerjs vast MUST be stripped on hdrezka.film when enabled')
+    assert.equal(rezkaAudit.onKeptFile, 'https://stream.cdn/movie.mp4', 'Playerjs movie stream URL MUST stay intact')
+    assert.ok(rezkaAudit.vastTextOn.includes('<VAST version="3.0"></VAST>'), 'fetch VAST request MUST return instant empty VAST XML')
+    assert.ok(rezkaAudit.xhrVastText.includes('<VAST version="3.0"></VAST>'), 'XHR VAST request MUST return instant empty VAST XML')
+    assert.equal(rezkaAudit.ajaxUrl, '[720p]https://stream.cdn/movie.mp4', '/ajax/get_cdn_series movie stream MUST stay intact')
+    assert.equal(rezkaAudit.ajaxHasPreroll, false, '/ajax/get_cdn_series preroll MUST be stripped')
+    assert.equal(rezkaAudit.ajaxHasVast, false, '/ajax/get_cdn_series vast MUST be stripped')
+    assert.equal(rezkaAudit.brandingDisplayOn, 'none', 'HDRezka branding banner MUST be hidden when enabled')
+    assert.equal(rezkaAudit.skipRuClicked, true, 'Russian Skip Ad button MUST be clicked automatically')
+    assert.equal(rezkaAudit.offHasPreroll, true, 'Toggling ad blocker OFF MUST preserve Playerjs preroll')
+    assert.ok(rezkaAudit.vastTextOff.includes('real-ad'), 'Toggling ad blocker OFF MUST allow real VAST response')
+    assert.notEqual(rezkaAudit.brandingDisplayOff, 'none', 'Toggling ad blocker OFF MUST restore HDRezka cosmetic elements')
+
+    // -----------------------------------------------------------------------
     // Test 10: Cold-start Sink playback with empty localStorage (trackFallback),
     // .sink-ios-embedded class, YT host fallback (youtube.com -> youtube-nocookie.com),
     // and kickIframePlay clicking .ytp-large-play-button inside child YouTube iframe

@@ -8,12 +8,13 @@ import WebKit
 final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
     nonisolated static let adBlockerBridgeHandlerName = "sinkAdBlockerBridge"
 
-    private static let ruleListID = "bot.grok.sink.browser.adblocker.v5"
+    private static let ruleListID = "bot.grok.sink.browser.adblocker.v6"
     private static let legacyRuleListIDs = [
         "bot.grok.sink.browser.trackers.v1",
         "bot.grok.sink.browser.trackers.v2",
         "bot.grok.sink.browser.trackers.v3",
         "bot.grok.sink.browser.adblocker.v4",
+        "bot.grok.sink.browser.adblocker.v5",
     ]
 
     private(set) var compiledRuleList: WKContentRuleList?
@@ -152,6 +153,20 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
         "r.mradx.net",
         "directadvert.ru",
         "marketgid.com",
+        "advmaker.net",
+        "advmaker.ru",
+        "videoroll.net",
+        "videonow.ru",
+        "adwise.agency",
+        "beseed.ru",
+        "pladform.ru",
+        "trafmag.com",
+        "kadam.net",
+        "octoclick.com",
+        "adskeeper.com",
+        "adskeeper.co.uk",
+        "clickstar.me",
+        "dao.ad",
     ]
 
     // MARK: - WKScriptMessageHandler
@@ -267,6 +282,45 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
           "url-filter": "^https?://([^/]+\\.)?(hybrid\\.ai|buzzoola\\.com|moevideo\\.biz|viqeo\\.tv|nativeroll\\.tv|relap\\.io|smi2\\.ru|smi2\\.net|directadvert\\.ru|marketgid\\.com|lentainform\\.com|redtram\\.com)([/?#:]|$)",
           "load-type": ["third-party"],
           "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(videoroll\\.net|videonow\\.ru|advmaker\\.net|advmaker\\.ru|adwise\\.agency|adforce\\.ru|beseed\\.ru|pladform\\.ru|vidoomy\\.com|aniview\\.com|springserve\\.com|vidazoo\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(getintent\\.com|adhigh\\.net|rutarget\\.ru|bumlam\\.com|am15\\.net|kadam\\.net|bodyclick\\.net|teasernet\\.com|actionteaser\\.ru|trafmag\\.com|market-place\\.su|octoclick\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(adskeeper\\.com|adskeeper\\.co\\.uk|clickstar\\.me|dao\\.ad|daopush\\.com|bidvol\\.com|advarkads\\.com|etarg\\.ru|luxup\\.ru|recreativ\\.ru|mediavenus\\.com|digitaltarget\\.ru)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://[^/]+/.*(vast|vpaid|preroll|midroll|postroll)([/?&#._-]|$)",
+          "if-domain": ["*hdrezka.film", "*hdrezka.ag", "*hdrezka.me", "*hdrezka.co", "*hdrezka.cm", "*hdrezka.tv", "*hdrezka.sh", "*hdrezka.ac", "*hdrezka.website", "*rezka.ag", "*rezka.fi", "*rezka-ua.tv"]
         },
         "action": {
           "type": "block"

@@ -481,21 +481,37 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     func shuffleTracks(_ customTracks: [SinkTrack]) {
         let playableIds = dedupePlayableIds(customTracks.map(\.id))
         guard !playableIds.isEmpty else { return }
-        let shuffledIds = playableIds.shuffled()
+        startShuffledQueue(orderedPlayableIds: playableIds)
+    }
+
+    private func startShuffledQueue(orderedPlayableIds: [String]) {
+        guard !orderedPlayableIds.isEmpty else { return }
+        var shuffledIds = orderedPlayableIds.shuffled()
+        // If there are multiple tracks and we happened to land on the exact track already playing,
+        // swap to a different track so tapping "Перемешать" always visibly starts a fresh pick.
+        if shuffledIds.count > 1,
+           let currentId = player.currentTrackId,
+           shuffledIds.first == currentId {
+            shuffledIds.swapAt(0, 1)
+        }
         guard let firstId = shuffledIds.first, let firstTrack = library.tracks[firstId] else { return }
         player.shuffle = true
-        player.orderedQueue = playableIds
+        player.orderedQueue = orderedPlayableIds
         player.queue = shuffledIds
         player.currentTrackId = firstId
         player.positionSec = 0
-        player.isPlaying = true
-        player.embedError = nil
+        player.isPlaying = firstTrack.isPlayable
+        player.embedError = firstTrack.isPlayable ? nil : "Для этого трека нет видео на YouTube"
         optimisticExpectedTrackId = firstId
         optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
         persistCachedPlayerSnapshot(player)
 
         syncCurrentLibraryIfNeeded()
-        sendPlayTrackCommand(track: firstTrack, queue: shuffledIds)
+        sendPlayShuffledQueueCommand(
+            track: firstTrack,
+            shuffledQueue: shuffledIds,
+            orderedQueue: orderedPlayableIds
+        )
     }
 
     private func playTrack(_ track: SinkTrack, queueIds rawQueue: [String]) {
@@ -543,11 +559,35 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func shufflePlaylist(_ playlist: SinkPlaylist) {
+        let playableIds = dedupePlayableIds(playlist.trackIds)
+        if !playableIds.isEmpty {
+            startShuffledQueue(orderedPlayableIds: playableIds)
+            return
+        }
+        // Fallback if playlist tracks haven't hydrated in Swift yet
         player.shuffle = true
+        player.embedError = nil
+        optimisticExpectedTrackId = nil
         optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
         syncCurrentLibraryIfNeeded()
         let args = Self.encodeJSArray([playlist.id])
         evalSink("window.__sinkExtension && window.__sinkExtension.shufflePlaylist(\(args)[0], true);")
+    }
+
+    private func sendPlayShuffledQueueCommand(
+        track: SinkTrack,
+        shuffledQueue: [String],
+        orderedQueue: [String]
+    ) {
+        let trackJSON: String
+        if let data = try? JSONEncoder().encode(track),
+           let str = String(data: data, encoding: .utf8) {
+            trackJSON = str
+        } else {
+            trackJSON = "null"
+        }
+        let args = Self.encodeJSValue([track.id, shuffledQueue, orderedQueue])
+        evalSink("window.__sinkExtension && window.__sinkExtension.playShuffledQueue(\(args)[0], \(args)[1], \(args)[2], \(trackJSON));")
     }
 
     private func sendPlayTrackCommand(track: SinkTrack, queue: [String]) {

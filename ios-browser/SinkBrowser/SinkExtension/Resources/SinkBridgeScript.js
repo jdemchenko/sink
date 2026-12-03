@@ -304,18 +304,49 @@
       });
     },
 
+    playShuffledQueue: (trackId, shuffledIds, orderedIds, trackFallback) => {
+      if (!trackId) return false;
+      ensureAppShellRoute();
+      armMediaGuardForTrackSwitch();
+      return runOrQueue((app) => {
+        const ok = app.playShuffledQueue
+          ? app.playShuffledQueue(
+              trackId,
+              Array.isArray(shuffledIds) ? shuffledIds : undefined,
+              Array.isArray(orderedIds) ? orderedIds : undefined,
+              trackFallback && typeof trackFallback === 'object' ? trackFallback : undefined
+            )
+          : app.playTrackById(
+              trackId,
+              Array.isArray(shuffledIds) ? shuffledIds : undefined,
+              trackFallback && typeof trackFallback === 'object' ? trackFallback : undefined
+            );
+        if (ok) {
+          window.setTimeout(kickEmbeddedIframePlay, 220);
+        }
+        return ok;
+      });
+    },
+
     shufflePlaylist: (playlistId, play = true) => {
       if (!playlistId) return false;
       ensureAppShellRoute();
       if (play) armMediaGuardForTrackSwitch();
-      return runOrQueue((app) => app.shufflePlaylist(playlistId, play));
+      return runOrQueue((app) => {
+        const ok = app.shufflePlaylist(playlistId, play);
+        if (ok && play) {
+          window.setTimeout(kickEmbeddedIframePlay, 220);
+        }
+        return ok;
+      });
     },
 
     togglePlay: () => {
       ensureAppShellRoute();
       if (window.__sinkApp) {
         const live = readLiveAppState();
-        if (live && live.player && live.player.isPlaying) {
+        const wasPlaying = Boolean(live && live.player && live.player.isPlaying);
+        if (wasPlaying) {
           if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.markUserPause) {
             window.__sinkBrowserMediaGuard.markUserPause();
           }
@@ -323,6 +354,9 @@
           armMediaGuardForTrackSwitch();
         }
         const ok = window.__sinkApp.togglePlay();
+        if (ok && !wasPlaying) {
+          window.setTimeout(kickEmbeddedIframePlay, 220);
+        }
         scheduleEmit(40);
         return ok;
       }

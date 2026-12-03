@@ -1791,6 +1791,119 @@ try {
     assert.equal(scrubAudit.childReply.hasPrev, true, 'Child iframe previoustrack MUST stay registered')
     assert.equal(scrubAudit.childReply.hasNext, true, 'Child iframe nexttrack MUST stay registered')
     assert.equal(scrubAudit.parentSeekReceived, 92, 'Child iframe seekto MUST forward remoteSeekTo to parent Sink')
+
+    // -----------------------------------------------------------------------
+    // Test 11: Playlist top "Перемешать" (playShuffledQueue + shufflePlaylist)
+    // switches away from the OLD currently playing track to the NEW playlist
+    // shuffled, clears embedError, and starts playback immediately.
+    // -----------------------------------------------------------------------
+    const shufflePage = await browser.newPage()
+    await shufflePage.route('https://www.youtube.com/iframe_api', (route) => route.abort())
+    await shufflePage.addInitScript(({ mediaSrc, bridgeSrc }) => {
+      window.__nativeBridgeMsgs = []
+      window.webkit = {
+        messageHandlers: {
+          sinkExtensionBridge: {
+            postMessage: (m) => window.__nativeBridgeMsgs.push(m),
+          },
+          mediaBridge: { postMessage: () => {} },
+        },
+      }
+      // Fake YT.Player so we verify playback actually loads the NEW playlist's videoId
+      window.__ytCreatedVideoIds = []
+      window.__ytLoadedVideoIds = []
+      window.YT = {
+        PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+        Player: function FakeYTPlayer(el, opts) {
+          this._vid = opts.videoId
+          this._state = 1
+          window.__ytCreatedVideoIds.push(opts.videoId)
+          setTimeout(() => {
+            opts.events?.onReady?.({ target: this })
+            opts.events?.onStateChange?.({ data: 1, target: this })
+          }, 20)
+          this.loadVideoById = (vid) => {
+            this._vid = vid
+            window.__ytLoadedVideoIds.push(vid)
+            setTimeout(() => opts.events?.onStateChange?.({ data: 1, target: this }), 10)
+          }
+          this.cueVideoById = (vid) => { this._vid = vid }
+          this.playVideo = () => { opts.events?.onStateChange?.({ data: 1, target: this }) }
+          this.pauseVideo = () => { this._state = 2 }
+          this.getPlayerState = () => this._state
+          this.getCurrentTime = () => 12
+          this.getDuration = () => 210
+          this.destroy = () => {}
+        },
+      }
+      eval(mediaSrc)
+      eval(bridgeSrc)
+    }, { mediaSrc: mediaScript, bridgeSrc: sinkBridgeScript })
+
+    await shufflePage.goto(`http://127.0.0.1:${port}/app/library`, { waitUntil: 'networkidle' })
+    const shuffleAudit = await shufflePage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const lib = {
+        playlists: [
+          { id: 'pl-old', name: 'Old Playlist', trackIds: ['t-old-1'] },
+          { id: 'pl-new', name: 'New Playlist', trackIds: ['t-new-1', 't-new-2', 't-new-3'] },
+        ],
+        tracks: {
+          't-old-1': { id: 't-old-1', title: 'What Went Down', artist: 'Foals', durationSec: 301, youtubeId: 'OLDVID00001', matchStatus: 'matched' },
+          't-new-1': { id: 't-new-1', title: 'New One', artist: 'Artist A', durationSec: 200, youtubeId: 'NEWVID00001', matchStatus: 'matched' },
+          't-new-2': { id: 't-new-2', title: 'New Two', artist: 'Artist B', durationSec: 210, youtubeId: 'NEWVID00002', matchStatus: 'matched' },
+          't-new-3': { id: 't-new-3', title: 'New Three', artist: 'Artist C', durationSec: 220, youtubeId: 'NEWVID00003', matchStatus: 'matched' },
+        },
+      }
+      window.__sinkExtension.syncLibraryJSON(JSON.stringify(lib))
+      await wait(60)
+      // Start playing old track first
+      window.__sinkExtension.playTrackById('t-old-1', ['t-old-1'])
+      await wait(80)
+      const beforeState = window.__sinkApp.getState().player
+
+      // 1. Native shuffle path: playShuffledQueue with new playlist
+      window.__sinkExtension.playShuffledQueue(
+        't-new-2',
+        ['t-new-2', 't-new-3', 't-new-1'],
+        ['t-new-1', 't-new-2', 't-new-3'],
+        lib.tracks['t-new-2'],
+      )
+      await wait(100)
+      const afterNativeShuffle = window.__sinkApp.getState().player
+
+      // 2. Direct SPA shufflePlaylist path back to pl-new while playing t-old-1
+      window.__sinkExtension.playTrackById('t-old-1', ['t-old-1'])
+      await wait(60)
+      window.__sinkExtension.shufflePlaylist('pl-new', true)
+      await wait(100)
+      const afterSpaShuffle = window.__sinkApp.getState().player
+
+      return {
+        beforeTrack: beforeState.currentTrackId,
+        afterNativeTrack: afterNativeShuffle.currentTrackId,
+        afterNativeShuffleOn: afterNativeShuffle.shuffle,
+        afterNativePlaying: afterNativeShuffle.isPlaying,
+        afterNativeQueue: afterNativeShuffle.queue,
+        afterNativeError: afterNativeShuffle.embedError,
+        afterSpaTrack: afterSpaShuffle.currentTrackId,
+        afterSpaShuffleOn: afterSpaShuffle.shuffle,
+        afterSpaPlaying: afterSpaShuffle.isPlaying,
+        loadedVids: window.__ytLoadedVideoIds,
+      }
+    })
+    await shufflePage.close()
+
+    assert.equal(shuffleAudit.beforeTrack, 't-old-1', 'Should start on old track')
+    assert.equal(shuffleAudit.afterNativeTrack, 't-new-2', 'Native playShuffledQueue MUST switch immediately to new playlist track')
+    assert.equal(shuffleAudit.afterNativeShuffleOn, true, 'Native playShuffledQueue MUST enable shuffle')
+    assert.equal(shuffleAudit.afterNativePlaying, true, 'Native playShuffledQueue MUST start playing')
+    assert.deepEqual(shuffleAudit.afterNativeQueue, ['t-new-2', 't-new-3', 't-new-1'], 'Shuffled queue MUST preserve exact native shuffled order')
+    assert.equal(shuffleAudit.afterNativeError, null, 'embedError MUST be cleared on shuffle')
+    assert.ok(['t-new-1', 't-new-2', 't-new-3'].includes(shuffleAudit.afterSpaTrack), `SPA shufflePlaylist MUST switch to new playlist track (got ${shuffleAudit.afterSpaTrack})`)
+    assert.equal(shuffleAudit.afterSpaShuffleOn, true, 'SPA shufflePlaylist MUST enable shuffle')
+    assert.equal(shuffleAudit.afterSpaPlaying, true, 'SPA shufflePlaylist MUST start playing')
+    assert.ok(shuffleAudit.loadedVids.includes('NEWVID00002'), 'YT.Player MUST load the new shuffled playlist videoId')
   } finally {
     server.close()
   }

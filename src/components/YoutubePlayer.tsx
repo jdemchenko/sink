@@ -97,6 +97,7 @@ export function YoutubePlayer() {
   const sawPlayingRef = useRef(false)
   const wantPlayRef = useRef(false)
   const resumeAttemptsRef = useRef(0)
+  const playerErroredRef = useRef(false)
   const embedHostRef = useRef<string>(PRIMARY_EMBED_HOST)
   const fallbackAttemptedVideoRef = useRef<string | null>(null)
   const failedVideoIdsByTrackRef = useRef<Map<string, Set<string>>>(new Map())
@@ -164,6 +165,13 @@ export function YoutubePlayer() {
 
   useEffect(() => {
     let effectCancelled = false
+
+    function clearFailureTimer() {
+      if (failureTimer.current) {
+        window.clearTimeout(failureTimer.current)
+        failureTimer.current = null
+      }
+    }
 
     function clearBotWallTimer() {
       if (botWallTimer.current) {
@@ -258,7 +266,10 @@ export function YoutubePlayer() {
     }
 
     function destroyPlayerInstance() {
+      clearBotWallTimer()
+      clearFailureTimer()
       readyRef.current = false
+      playerErroredRef.current = false
       videoIdRef.current = null
       loadedTrackIdRef.current = null
       try {
@@ -383,9 +394,11 @@ export function YoutubePlayer() {
               const cued = YT?.CUED ?? 5
 
               if (e.data === playing) {
+                playerErroredRef.current = false
                 sawPlayingRef.current = true
                 resumeAttemptsRef.current = 0
                 clearBotWallTimer()
+                clearFailureTimer()
                 hydrateDurationIfNeeded(playerRef.current)
                 setPlayingRef.current(true)
                 return
@@ -457,7 +470,9 @@ export function YoutubePlayer() {
             },
             onError: (e: any) => {
               if (playerRef.current !== instance) return
+              playerErroredRef.current = true
               clearBotWallTimer()
+              clearFailureTimer()
               const code = Number(e?.data ?? 0)
               const curVid = youtubeIdRef.current
               const curTrackId = trackIdRef.current
@@ -506,11 +521,20 @@ export function YoutubePlayer() {
       const trackSwitched =
         videoIdRef.current !== curYoutubeId || loadedTrackIdRef.current !== curTrackId
       if (trackSwitched) {
-        videoIdRef.current = curYoutubeId
-        loadedTrackIdRef.current = curTrackId
+        clearFailureTimer()
+        clearBotWallTimer()
         fallbackAttemptedVideoRef.current = null
         resumeAttemptsRef.current = 0
         sawPlayingRef.current = false
+        // If the previous YT.Player instance entered an error state, destroy and rebuild cleanly
+        // so loadVideoById cannot silently stall on a broken iframe.
+        if (playerErroredRef.current || typeof p.loadVideoById !== 'function') {
+          destroyPlayerInstance()
+          void ensurePlayer()
+          return
+        }
+        videoIdRef.current = curYoutubeId
+        loadedTrackIdRef.current = curTrackId
         try {
           if (shouldPlay) {
             kickNativeIframePlayback()
@@ -518,23 +542,35 @@ export function YoutubePlayer() {
             armBotWallWatch()
           } else {
             p.cueVideoById(curYoutubeId)
-            clearBotWallTimer()
           }
         } catch {
-          /* ignore */
+          destroyPlayerInstance()
+          void ensurePlayer()
         }
         return
       }
       if (shouldPlay) {
+        clearFailureTimer()
         try {
+          const st = typeof p.getPlayerState === 'function' ? p.getPlayerState() : -1
+          // When user taps Play on a track stuck in UNSTARTED (-1) or after an earlier error,
+          // rebuild the player instance cleanly instead of calling a no-op playVideo().
+          if (playerErroredRef.current || (!sawPlayingRef.current && st === -1 && resumeAttemptsRef.current > 0)) {
+            fallbackAttemptedVideoRef.current = null
+            destroyPlayerInstance()
+            void ensurePlayer()
+            return
+          }
           kickNativeIframePlayback()
           p.playVideo()
           if (!sawPlayingRef.current) armBotWallWatch()
         } catch {
-          /* ignore */
+          destroyPlayerInstance()
+          void ensurePlayer()
         }
       } else {
         clearBotWallTimer()
+        clearFailureTimer()
         try {
           const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
           guard?.markUserPause?.()

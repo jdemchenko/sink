@@ -761,6 +761,192 @@ try {
       `Cold-start must NOT stale-closure pauseVideo on YT onReady (got: ${JSON.stringify(coldResult.ytCalls)})`,
     )
     assert.equal(coldResult.lastNativeState?.player?.isPlaying, true, 'Native bridge must reflect playing state')
+
+    // -----------------------------------------------------------------------
+    // Test 8: Next / Prev Track Switching E2E (unmatched skip, stale 1-item queue
+    // recovery, manual wrap at end of queue, cold-start queued nextTrack, and
+    // MediaBackgroundingScript pause guard during track-switch window)
+    // -----------------------------------------------------------------------
+    const nextPage = await browser.newPage()
+    await nextPage.addInitScript(
+      ({ mediaSrc, bridgeSrc }) => {
+        window.__nextYtCalls = []
+        window.__trackSwitchPlayCalls = 0
+        HTMLMediaElement.prototype.play = function () {
+          window.__trackSwitchPlayCalls += 1
+          return Promise.resolve()
+        }
+        window.YT = {
+          PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+          Player: function MockNextYTPlayer(_el, opts) {
+            let ready = false
+            let state = -1
+            const inst = {
+              loadVideoById: (id) => {
+                if (!ready) throw new Error('YT player not ready yet')
+                state = 3
+                window.__nextYtCalls.push({ op: 'loadVideoById', id })
+                // Simulate YouTube emitting transient PAUSED before PLAYING on track switch
+                setTimeout(() => {
+                  state = 2
+                  opts.events?.onStateChange?.({ data: 2 })
+                }, 15)
+                setTimeout(() => {
+                  state = 1
+                  opts.events?.onStateChange?.({ data: 1 })
+                }, 40)
+              },
+              cueVideoById: (id) => {
+                state = 5
+                window.__nextYtCalls.push({ op: 'cueVideoById', id })
+              },
+              playVideo: () => {
+                state = 1
+                window.__nextYtCalls.push({ op: 'playVideo' })
+                setTimeout(() => opts.events?.onStateChange?.({ data: 1 }), 15)
+              },
+              pauseVideo: () => {
+                state = 2
+                window.__nextYtCalls.push({ op: 'pauseVideo' })
+              },
+              getPlayerState: () => state,
+              getDuration: () => 200,
+              getCurrentTime: () => 5,
+              seekTo: () => {},
+            }
+            setTimeout(() => {
+              ready = true
+              opts.events?.onReady?.({ target: inst })
+            }, 60)
+            return inst
+          },
+        }
+
+        window.localStorage.setItem(
+          'sink.library.v1',
+          JSON.stringify({
+            playlists: [
+              { id: 'pl-next', name: 'Next Test', trackIds: ['n1', 'n-unmatched', 'n2'], platform: 'spotify' },
+            ],
+            tracks: {
+              n1: {
+                id: 'n1',
+                title: 'Track 1',
+                artist: 'Artist',
+                durationSec: 200,
+                youtubeId: 'ytNEXT11111',
+                matchStatus: 'matched',
+              },
+              'n-unmatched': {
+                id: 'n-unmatched',
+                title: 'No Video',
+                artist: 'Artist',
+                durationSec: 180,
+                matchStatus: 'unmatched',
+              },
+              n2: {
+                id: 'n2',
+                title: 'Track 2',
+                artist: 'Artist',
+                durationSec: 220,
+                youtubeId: 'ytNEXT22222',
+                matchStatus: 'matched',
+              },
+            },
+          }),
+        )
+        // Simulate stale 1-item queue (e.g. played before remaining playlist tracks finished importing)
+        window.localStorage.setItem(
+          'sink.player.v1',
+          JSON.stringify({
+            currentTrackId: 'n1',
+            queue: ['n1'],
+            orderedQueue: ['n1'],
+            isPlaying: false,
+            positionSec: 0,
+            repeat: false,
+          }),
+        )
+
+        window.webkit = {
+          messageHandlers: {
+            sinkMediaBridge: { postMessage: () => {} },
+            sinkExtensionBridge: { postMessage: () => {} },
+          },
+        }
+        eval(mediaSrc)
+        eval(bridgeSrc)
+        // Fire nextTrack() BEFORE React mounts window.__sinkApp!
+        window.__sinkExtension.nextTrack()
+      },
+      { mediaSrc: mediaScript, bridgeSrc: sinkBridgeScript },
+    )
+
+    await nextPage.goto(`http://127.0.0.1:${port}/app/library`, { waitUntil: 'networkidle' })
+    const nextResult = await nextPage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      await wait(300)
+      const afterColdNext = {
+        currentTrackId: window.__sinkApp.getState().player.currentTrackId,
+        isPlaying: window.__sinkApp.getState().player.isPlaying,
+        queue: window.__sinkApp.getState().player.queue,
+      }
+
+      // Now on last track (n2) with repeat=false: manual Next MUST wrap to n1 and load ytNEXT11111
+      window.__sinkExtension.nextTrack()
+      await wait(160)
+      const afterManualWrap = {
+        currentTrackId: window.__sinkApp.getState().player.currentTrackId,
+        isPlaying: window.__sinkApp.getState().player.isPlaying,
+      }
+
+      // Verify MediaBackgroundingScript auto-resumes newly loaded track on canplay even after
+      // YouTube's internal video.pause() during loadVideoById in a track-switch window.
+      const beforeSwitchPlayCalls = window.__trackSwitchPlayCalls
+      const vid = document.createElement('video')
+      document.body.appendChild(vid)
+      window.__sinkBrowserMediaGuard.armTrackSwitchPlayback()
+      // Simulate YouTube internal video.pause() while swapping video source
+      vid.pause()
+      Object.defineProperty(vid, 'paused', { configurable: true, get: () => true })
+      Object.defineProperty(vid, 'ended', { configurable: true, get: () => false })
+      vid.dispatchEvent(new Event('canplay'))
+      const resumedCount = window.__trackSwitchPlayCalls - beforeSwitchPlayCalls
+
+      return {
+        afterColdNext,
+        afterManualWrap,
+        ytCalls: window.__nextYtCalls,
+        resumedDuringTrackSwitch: resumedCount,
+      }
+    })
+    await nextPage.close()
+
+    assert.equal(
+      nextResult.afterColdNext.currentTrackId,
+      'n2',
+      'Queued cold-start nextTrack MUST recover stale 1-item queue and skip unmatched track to n2',
+    )
+    assert.equal(nextResult.afterColdNext.isPlaying, true)
+    assert.deepEqual(nextResult.afterColdNext.queue, ['n1', 'n2'])
+    assert.ok(
+      nextResult.ytCalls.some((c) => c.op === 'loadVideoById' && c.id === 'ytNEXT22222'),
+      `Next MUST call loadVideoById for n2 (got: ${JSON.stringify(nextResult.ytCalls)})`,
+    )
+    assert.equal(
+      nextResult.afterManualWrap.currentTrackId,
+      'n1',
+      'Manual Next on last track with repeat=false MUST wrap to first playable track',
+    )
+    assert.equal(nextResult.afterManualWrap.isPlaying, true)
+    assert.ok(
+      nextResult.ytCalls.some((c) => c.op === 'loadVideoById' && c.id === 'ytNEXT11111'),
+      `Wrapped Next MUST call loadVideoById for n1 (got: ${JSON.stringify(nextResult.ytCalls)})`,
+    )
+    assert.ok(
+      nextResult.resumedDuringTrackSwitch >= 1,
+      'YouTube internal pause() during track-switch window must NOT block auto-resume on canplay',
+    )
   } finally {
     server.close()
   }

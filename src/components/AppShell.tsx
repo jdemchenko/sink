@@ -92,7 +92,7 @@ export function AppShell() {
         embedError={player.embedError}
         onTogglePlay={togglePlay}
         onPrev={skipPrev}
-        onNext={skipNext}
+        onNext={() => skipNext()}
         onToggleShuffle={toggleShuffle}
         onToggleRepeat={toggleRepeat}
         onToggleVideo={toggleVideo}

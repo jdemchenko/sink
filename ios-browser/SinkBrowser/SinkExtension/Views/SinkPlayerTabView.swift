@@ -96,6 +96,7 @@ struct SinkPlayerTabView: View {
                         Image(systemName: "backward.end.fill")
                             .font(.title2)
                             .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .disabled(track == nil)
                     .accessibilityLabel("Предыдущий трек")
@@ -118,6 +119,7 @@ struct SinkPlayerTabView: View {
                         Image(systemName: "forward.end.fill")
                             .font(.title2)
                             .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .disabled(track == nil)
                     .accessibilityLabel("Следующий трек")

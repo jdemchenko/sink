@@ -348,23 +348,31 @@
     },
 
     nextTrack: () => {
+      ensureAppShellRoute();
       armMediaGuardForTrackSwitch();
       if (window.__sinkApp) {
         const ok = window.__sinkApp.nextTrack();
         scheduleEmit(40);
         return ok;
       }
-      return clickSelector('[aria-label="Следующий"]');
+      if (document.querySelector('[aria-label="Следующий"]')) {
+        return clickSelector('[aria-label="Следующий"]');
+      }
+      return runOrQueue((app) => app.nextTrack());
     },
 
     prevTrack: () => {
+      ensureAppShellRoute();
       armMediaGuardForTrackSwitch();
       if (window.__sinkApp) {
         const ok = window.__sinkApp.prevTrack();
         scheduleEmit(40);
         return ok;
       }
-      return clickSelector('[aria-label="Предыдущий"]');
+      if (document.querySelector('[aria-label="Предыдущий"]')) {
+        return clickSelector('[aria-label="Предыдущий"]');
+      }
+      return runOrQueue((app) => app.prevTrack());
     },
 
     toggleShuffle: () => {

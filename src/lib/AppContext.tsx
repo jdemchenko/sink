@@ -46,6 +46,62 @@ function findNextPlayableInQueue(
   return null
 }
 
+function dedupePlayableIds(ids: string[], tracks: Record<string, Track>): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const id of ids) {
+    if (!id || seen.has(id)) continue
+    if (trackHasEmbed(tracks[id])) {
+      seen.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
+/**
+ * Resolve an active playable queue for Next/Prev navigation.
+ * Filters out unmatched/missing tracks and recovers from empty or single-track queues
+ * (for example when tracks finished importing after playback began) by looking up the
+ * containing playlist or the rest of the library.
+ */
+function resolvePlayableQueue(
+  currentTrackId: string | null,
+  queue: string[],
+  lib: LibraryState,
+): { playableQueue: string[]; recovered: boolean } {
+  const fromQueue = dedupePlayableIds(queue, lib.tracks)
+  const hasCurrent = !currentTrackId || fromQueue.includes(currentTrackId)
+  if (fromQueue.length >= 2 && hasCurrent) {
+    return { playableQueue: fromQueue, recovered: fromQueue.length !== queue.length }
+  }
+
+  const containingPlaylist = currentTrackId
+    ? lib.playlists.find((p) => p.trackIds.includes(currentTrackId))
+    : lib.playlists.find((p) => p.trackIds.some((id) => trackHasEmbed(lib.tracks[id])))
+  if (containingPlaylist) {
+    const fromPlaylist = dedupePlayableIds(containingPlaylist.trackIds, lib.tracks)
+    if (fromPlaylist.length >= 2) {
+      return { playableQueue: fromPlaylist, recovered: true }
+    }
+  }
+
+  const allFromPlaylists = dedupePlayableIds(
+    lib.playlists.flatMap((p) => p.trackIds),
+    lib.tracks,
+  )
+  if (allFromPlaylists.length >= 2) {
+    return { playableQueue: allFromPlaylists, recovered: true }
+  }
+
+  const allPlayable = dedupePlayableIds(Object.keys(lib.tracks), lib.tracks)
+  if (allPlayable.length > fromQueue.length) {
+    return { playableQueue: allPlayable, recovered: true }
+  }
+
+  return { playableQueue: fromQueue, recovered: fromQueue.length !== queue.length }
+}
+
 type AppContextValue = {
   library: LibraryState
   player: PlayerState
@@ -71,7 +127,7 @@ type AppContextValue = {
   toggleRepeat: () => void
   toggleVideo: () => void
   closeVideo: () => void
-  skipNext: () => void
+  skipNext: (opts?: { autoAdvance?: boolean }) => void
   skipPrev: () => void
   setPosition: (sec: number) => void
   /** Seek within the current track (UI scrubber → YouTube seekTo). */
@@ -191,9 +247,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const replaceLibrary = useCallback((next: LibraryState) => {
-    setLibrary({
+    const normalized: LibraryState = {
       playlists: next.playlists || [],
       tracks: next.tracks || {},
+    }
+    libraryRef.current = normalized
+    setLibrary(normalized)
+    // Grow the active playback queue if the playlist being listened to received more playable
+    // tracks via native import sync (mirrors upsertFromImportJob for embedded iOS imports).
+    setPlayer((prev) => {
+      if (!prev.currentTrackId) return prev
+      const pl = normalized.playlists.find((p) => p.trackIds.includes(prev.currentTrackId!))
+      if (!pl) return prev
+      const playableIds = dedupePlayableIds(pl.trackIds, normalized.tracks)
+      if (playableIds.length <= 1) return prev
+      const orderedQueue = [...(prev.orderedQueue.length ? prev.orderedQueue : prev.queue)]
+      let added = false
+      for (const id of playableIds) {
+        if (!orderedQueue.includes(id)) {
+          orderedQueue.push(id)
+          added = true
+        }
+      }
+      if (!added) return prev
+      const queue = prev.shuffle
+        ? applyShuffleOrder(orderedQueue, prev.currentTrackId)
+        : orderedQueue
+      return { ...prev, orderedQueue, queue }
     })
   }, [])
 
@@ -434,9 +514,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     // Device/bot-check variance: retry embeds even if a prior session marked
     // embed_unavailable — that status is not a Sink library defect.
     const embedOk = trackHasEmbed(track)
+    const lib = libraryRef.current
+    const fallbackPlaylist = !queue.length
+      ? lib.playlists.find((p) => p.trackIds.includes(track.id))
+      : undefined
+    const rawQueue = queue.length
+      ? queue
+      : fallbackPlaylist?.trackIds.length
+        ? fallbackPlaylist.trackIds
+        : [track.id]
+    const filteredPlayable = dedupePlayableIds(rawQueue, { ...lib.tracks, [track.id]: track })
+    const cleanOrdered = filteredPlayable.length
+      ? filteredPlayable.includes(track.id)
+        ? filteredPlayable
+        : [track.id, ...filteredPlayable]
+      : [track.id]
     setPlayer((prev) => {
       // P1: if sticky shuffle is on, new playlist/context inherits shuffled order.
-      const orderedQueue = queue.length ? queue : [track.id]
+      const orderedQueue = cleanOrdered
       const activeQueue = prev.shuffle
         ? applyShuffleOrder(orderedQueue, track.id)
         : orderedQueue.includes(track.id)
@@ -504,16 +599,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPlayer((prev) => ({ ...prev, videoOpen: false }))
   }, [])
 
-  const skipNext = useCallback(() => {
+  const skipNext = useCallback((opts?: { autoAdvance?: boolean }) => {
     let restartCurrent = false
     setPlayer((prev) => {
-      if (!prev.queue.length || !prev.currentTrackId) return prev
-      const idx = prev.queue.indexOf(prev.currentTrackId)
-      const next = prev.queue[idx + 1] ?? (prev.repeat ? prev.queue[0] : null)
-      if (!next) return { ...prev, isPlaying: false }
+      const { playableQueue, recovered } = resolvePlayableQueue(
+        prev.currentTrackId,
+        prev.queue,
+        libraryRef.current,
+      )
+      if (!playableQueue.length) return prev
+      const idx = prev.currentTrackId ? playableQueue.indexOf(prev.currentTrackId) : -1
+      const canWrap = prev.repeat || (!opts?.autoAdvance && playableQueue.length > 1)
+      let next: string | null = null
+      if (idx >= 0 && idx + 1 < playableQueue.length) {
+        next = playableQueue[idx + 1]!
+      } else if (idx === -1) {
+        next = playableQueue[0]!
+      } else if (canWrap) {
+        next = playableQueue[0]!
+      }
+      if (!next) {
+        return {
+          ...prev,
+          ...(recovered
+            ? {
+                queue: playableQueue,
+                orderedQueue: prev.orderedQueue.length >= playableQueue.length ? prev.orderedQueue : playableQueue,
+              }
+            : {}),
+          isPlaying: false,
+        }
+      }
       if (next === prev.currentTrackId) restartCurrent = true
       return {
         ...prev,
+        ...(recovered
+          ? {
+              queue: playableQueue,
+              orderedQueue: prev.orderedQueue.length >= playableQueue.length ? prev.orderedQueue : playableQueue,
+            }
+          : {}),
         currentTrackId: next,
         positionSec: 0,
         isPlaying: true,
@@ -536,17 +661,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const skipPrev = useCallback(() => {
     let restartCurrent = false
     setPlayer((prev) => {
-      if (!prev.queue.length || !prev.currentTrackId) return prev
-      const idx = prev.queue.indexOf(prev.currentTrackId)
+      const { playableQueue, recovered } = resolvePlayableQueue(
+        prev.currentTrackId,
+        prev.queue,
+        libraryRef.current,
+      )
+      if (!playableQueue.length) return prev
+      const idx = prev.currentTrackId ? playableQueue.indexOf(prev.currentTrackId) : -1
       const prevId =
         idx > 0
-          ? prev.queue[idx - 1]!
-          : prev.repeat && prev.queue.length > 1
-            ? prev.queue[prev.queue.length - 1]!
-            : prev.queue[0]!
+          ? playableQueue[idx - 1]!
+          : prev.repeat && playableQueue.length > 1
+            ? playableQueue[playableQueue.length - 1]!
+            : playableQueue[0]!
       if (prevId === prev.currentTrackId) restartCurrent = true
       return {
         ...prev,
+        ...(recovered
+          ? {
+              queue: playableQueue,
+              orderedQueue: prev.orderedQueue.length >= playableQueue.length ? prev.orderedQueue : playableQueue,
+            }
+          : {}),
         currentTrackId: prevId,
         positionSec: 0,
         isPlaying: true,

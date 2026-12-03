@@ -50,7 +50,8 @@ struct SinkMiniPlayerBar: View {
                             Image(systemName: "backward.end.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.9))
-                                .frame(width: 32, height: 34)
+                                .frame(width: 34, height: 36)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Предыдущий трек")
 
@@ -71,7 +72,8 @@ struct SinkMiniPlayerBar: View {
                             Image(systemName: "forward.end.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.9))
-                                .frame(width: 32, height: 34)
+                                .frame(width: 34, height: 36)
+                                .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Следующий трек")
                     }

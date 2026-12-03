@@ -47,6 +47,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     private var isWebViewPageReady: Bool = false
     private var pendingJSCommands: [String] = []
     private var optimisticPlayerGuardUntil: Date = .distantPast
+    private var optimisticExpectedTrackId: String?
     private var fallbackFlushTask: Task<Void, Never>?
     /// Dedicated URLSession with system proxies disabled so loopback (`127.0.0.1`) requests
     /// are never intercepted by a device HTTP/PAC proxy and rejected with 403 Forbidden.
@@ -223,11 +224,107 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
     }
 
+    private func dedupePlayableIds(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for id in ids {
+            guard !seen.contains(id), library.tracks[id]?.isPlayable == true else { continue }
+            seen.insert(id)
+            result.append(id)
+        }
+        return result
+    }
+
+    private func resolvedPlayableQueue(for currentId: String?) -> (queue: [String], recovered: Bool) {
+        let fromQueue = dedupePlayableIds(player.queue)
+        let hasCurrent = currentId == nil || fromQueue.contains(currentId!)
+        if fromQueue.count >= 2 && hasCurrent {
+            return (fromQueue, fromQueue.count != player.queue.count)
+        }
+
+        if let containingPlaylist = currentId.flatMap({ cur in
+            library.playlists.first(where: { $0.trackIds.contains(cur) })
+        }) ?? library.playlists.first(where: { pl in
+            pl.trackIds.contains(where: { library.tracks[$0]?.isPlayable == true })
+        }) {
+            let fromPlaylist = dedupePlayableIds(containingPlaylist.trackIds)
+            if fromPlaylist.count >= 2 {
+                return (fromPlaylist, true)
+            }
+        }
+
+        let allFromPlaylists = dedupePlayableIds(library.playlists.flatMap(\.trackIds))
+        if allFromPlaylists.count >= 2 {
+            return (allFromPlaylists, true)
+        }
+
+        let allPlayable = dedupePlayableIds(Array(library.tracks.keys))
+        if allPlayable.count > fromQueue.count {
+            return (allPlayable, true)
+        }
+
+        return (fromQueue, fromQueue.count != player.queue.count)
+    }
+
     func nextTrack() {
+        let resolved = resolvedPlayableQueue(for: player.currentTrackId)
+        if !resolved.queue.isEmpty {
+            let idx = player.currentTrackId.flatMap { resolved.queue.firstIndex(of: $0) }
+            let nextId: String?
+            if let idx, idx + 1 < resolved.queue.count {
+                nextId = resolved.queue[idx + 1]
+            } else if idx == nil {
+                nextId = resolved.queue.first
+            } else if player.repeatEnabled || resolved.queue.count > 1 {
+                nextId = resolved.queue.first
+            } else {
+                nextId = nil
+            }
+            if let nextId {
+                if resolved.recovered {
+                    player.queue = resolved.queue
+                    if player.orderedQueue.count < resolved.queue.count {
+                        player.orderedQueue = resolved.queue
+                    }
+                }
+                player.currentTrackId = nextId
+                player.positionSec = 0
+                player.isPlaying = true
+                player.embedError = nil
+                optimisticExpectedTrackId = nextId
+                optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
+            }
+        }
+        syncCurrentLibraryIfNeeded()
         evalSink("window.__sinkExtension && window.__sinkExtension.nextTrack();")
     }
 
     func prevTrack() {
+        let resolved = resolvedPlayableQueue(for: player.currentTrackId)
+        if !resolved.queue.isEmpty {
+            let idx = player.currentTrackId.flatMap { resolved.queue.firstIndex(of: $0) }
+            let prevId: String
+            if let idx, idx > 0 {
+                prevId = resolved.queue[idx - 1]
+            } else if player.repeatEnabled && resolved.queue.count > 1 {
+                prevId = resolved.queue.last ?? resolved.queue[0]
+            } else {
+                prevId = resolved.queue[0]
+            }
+            if resolved.recovered {
+                player.queue = resolved.queue
+                if player.orderedQueue.count < resolved.queue.count {
+                    player.orderedQueue = resolved.queue
+                }
+            }
+            player.currentTrackId = prevId
+            player.positionSec = 0
+            player.isPlaying = true
+            player.embedError = nil
+            optimisticExpectedTrackId = prevId
+            optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
+        }
+        syncCurrentLibraryIfNeeded()
         evalSink("window.__sinkExtension && window.__sinkExtension.prevTrack();")
     }
 
@@ -266,7 +363,17 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func playTrack(_ track: SinkTrack, in playlist: SinkPlaylist? = nil) {
-        let queue = playlist?.trackIds ?? [track.id]
+        let resolvedPlaylist = playlist ?? library.playlists.first(where: { $0.trackIds.contains(track.id) })
+        let rawQueue = resolvedPlaylist?.trackIds ?? [track.id]
+        let playableQueue = dedupePlayableIds(rawQueue)
+        let queue: [String]
+        if playableQueue.isEmpty {
+            queue = [track.id]
+        } else if playableQueue.contains(track.id) {
+            queue = playableQueue
+        } else {
+            queue = [track.id] + playableQueue
+        }
         player.currentTrackId = track.id
         if !player.shuffle {
             player.queue = queue
@@ -277,6 +384,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         player.positionSec = 0
         player.isPlaying = track.isPlayable
         player.embedError = track.isPlayable ? nil : "Для этого трека нет видео на YouTube"
+        optimisticExpectedTrackId = track.id
         optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
 
         syncCurrentLibraryIfNeeded()
@@ -292,6 +400,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         player.positionSec = 0
         player.isPlaying = true
         player.embedError = nil
+        optimisticExpectedTrackId = track.id
         optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
 
         syncCurrentLibraryIfNeeded()
@@ -575,11 +684,17 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             }
             if let p = parsed.player {
                 // Never let a pre-ready DOMContentLoaded snapshot or an in-flight snapshot
-                // clobber an active optimistic cold-start Play tap before queued commands run.
+                // clobber an active optimistic play/skip tap before queued commands commit.
                 let isPreReadyClobber = (parsed.appReady != true && (self.player.isPlaying || self.player.currentTrackId != nil))
-                let isGuardActive = Date() < self.optimisticPlayerGuardUntil && p.isPlaying != self.player.isPlaying
+                let trackMismatch = self.optimisticExpectedTrackId != nil && p.currentTrackId != self.optimisticExpectedTrackId
+                let playMismatch = p.isPlaying != self.player.isPlaying
+                let isGuardActive = Date() < self.optimisticPlayerGuardUntil && (playMismatch || trackMismatch)
                 if !hadPendingBeforeFlush && !isPreReadyClobber && !isGuardActive {
                     self.player = p
+                    if !trackMismatch && !playMismatch {
+                        self.optimisticExpectedTrackId = nil
+                        self.optimisticPlayerGuardUntil = .distantPast
+                    }
                 }
                 if self.player.isPlaying, let wv = self.sinkWebView {
                     self.nowPlayingBridge.activeWebView = wv

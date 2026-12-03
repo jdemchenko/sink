@@ -47,14 +47,17 @@ export function YoutubePlayer() {
   } = useApp()
   const hostRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<any>(null)
+  const mountedRef = useRef(true)
   const readyRef = useRef(false)
   const videoIdRef = useRef<string | null>(null)
+  const loadedTrackIdRef = useRef<string | null>(null)
   const failureTimer = useRef<number | null>(null)
   const botWallTimer = useRef<number | null>(null)
   const kickTimer = useRef<number | null>(null)
   const sawPlayingRef = useRef(false)
   const wantPlayRef = useRef(false)
   const resumeAttemptsRef = useRef(0)
+  const skipFailuresRef = useRef(player.skipFailures)
   const skipNextRef = useRef(skipNext)
   const setPlayingRef = useRef(setPlaying)
   const reportEmbedErrorRef = useRef(reportEmbedError)
@@ -70,6 +73,7 @@ export function YoutubePlayer() {
   const embedBlockedRef = useRef<boolean>(embedBlocked)
 
   wantPlayRef.current = player.isPlaying
+  skipFailuresRef.current = player.skipFailures
   skipNextRef.current = skipNext
   setPlayingRef.current = setPlaying
   reportEmbedErrorRef.current = reportEmbedError
@@ -78,6 +82,16 @@ export function YoutubePlayer() {
   trackDurationRef.current = track?.durationSec ?? 0
   youtubeIdRef.current = youtubeId ?? null
   embedBlockedRef.current = embedBlocked
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (failureTimer.current) window.clearTimeout(failureTimer.current)
+      if (botWallTimer.current) window.clearTimeout(botWallTimer.current)
+      if (kickTimer.current) window.clearTimeout(kickTimer.current)
+    }
+  }, [])
 
   // Bridge PlayerChrome scrubber → IFrame API seekTo (allowSeekAhead=true).
   useEffect(() => {
@@ -96,7 +110,7 @@ export function YoutubePlayer() {
   }, [registerYtSeek])
 
   useEffect(() => {
-    let cancelled = false
+    let effectCancelled = false
 
     function clearBotWallTimer() {
       if (botWallTimer.current) {
@@ -113,12 +127,12 @@ export function YoutubePlayer() {
       if (kickTimer.current) window.clearTimeout(kickTimer.current)
       kickTimer.current = window.setTimeout(() => {
         kickTimer.current = null
-        if (cancelled || sawPlayingRef.current || !wantPlayRef.current || !readyRef.current) return
+        if (!mountedRef.current || sawPlayingRef.current || !wantPlayRef.current || !readyRef.current) return
         const p = playerRef.current
         if (!p) return
         try {
           const st = typeof p.getPlayerState === 'function' ? p.getPlayerState() : -1
-          // -1 = unstarted, 2 = paused, 5 = cued: kick playVideo() on iOS cold-start race.
+          // -1 = unstarted, 2 = paused, 5 = cued: kick playVideo() on iOS cold-start or track-switch race.
           if ((st === -1 || st === 2 || st === 5) && resumeAttemptsRef.current < 3) {
             resumeAttemptsRef.current += 1
             p.playVideo?.()
@@ -127,7 +141,7 @@ export function YoutubePlayer() {
         } catch {
           /* ignore */
         }
-      }, 650)
+      }, 450)
     }
 
     function armBotWallWatch() {
@@ -137,7 +151,7 @@ export function YoutubePlayer() {
       // YouTube's "confirm you are not a bot" interstitial often never fires onError —
       // the iframe just sits paused. Treat "wanted play but never PLAYING" as a soft fail.
       botWallTimer.current = window.setTimeout(() => {
-        if (cancelled || sawPlayingRef.current || !wantPlayRef.current) return
+        if (!mountedRef.current || sawPlayingRef.current || !wantPlayRef.current) return
         reportEmbedErrorRef.current(
           'YouTube на этом устройстве просит проверку (не бот / cookies) — это не библиотека Sink. Открой на YouTube или войди в Google здесь',
         )
@@ -147,7 +161,7 @@ export function YoutubePlayer() {
     async function ensurePlayer() {
       if (!hostRef.current || embedBlockedRef.current) return
       await loadYoutubeApi()
-      if (cancelled) return
+      if (effectCancelled || !mountedRef.current) return
 
       if (!playerRef.current) {
         readyRef.current = false
@@ -236,7 +250,7 @@ export function YoutubePlayer() {
                 clearBotWallTimer()
                 const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
                 guard?.armTrackSwitchPlayback?.()
-                skipNextRef.current()
+                skipNextRef.current({ autoAdvance: true })
               }
             },
             onError: () => {
@@ -253,14 +267,20 @@ export function YoutubePlayer() {
     function syncPlayback() {
       const p = playerRef.current
       const curYoutubeId = youtubeIdRef.current
+      const curTrackId = trackIdRef.current
       const shouldPlay = wantPlayRef.current
       if (!p || !readyRef.current || !curYoutubeId || embedBlockedRef.current) return
-      if (videoIdRef.current !== curYoutubeId) {
+      const trackSwitched =
+        videoIdRef.current !== curYoutubeId || loadedTrackIdRef.current !== curTrackId
+      if (trackSwitched) {
         videoIdRef.current = curYoutubeId
+        loadedTrackIdRef.current = curTrackId
         resumeAttemptsRef.current = 0
         sawPlayingRef.current = false
         try {
           if (shouldPlay) {
+            const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+            guard?.armTrackSwitchPlayback?.()
             p.loadVideoById(curYoutubeId)
             armBotWallWatch()
           } else {
@@ -290,10 +310,11 @@ export function YoutubePlayer() {
     }
 
     function handleEmbedFail() {
-      const failures = player.skipFailures
+      const failures = skipFailuresRef.current
       const delay = Math.min(4000, 400 * 2 ** Math.min(failures, 3))
       if (failureTimer.current) window.clearTimeout(failureTimer.current)
       failureTimer.current = window.setTimeout(() => {
+        if (!mountedRef.current) return
         reportEmbedErrorRef.current(
           'Не удалось встроить видео YouTube на этом устройстве — не библиотека Sink',
         )
@@ -305,11 +326,9 @@ export function YoutubePlayer() {
     }
 
     return () => {
-      cancelled = true
-      if (failureTimer.current) window.clearTimeout(failureTimer.current)
-      clearBotWallTimer()
+      effectCancelled = true
     }
-  }, [youtubeId, player.isPlaying, player.skipFailures, embedBlocked])
+  }, [player.currentTrackId, youtubeId, player.isPlaying, player.skipFailures, embedBlocked])
 
   // Position poll
   useEffect(() => {

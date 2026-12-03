@@ -478,17 +478,20 @@
     if (preferredMediaMetadata) {
       applyMediaMetadata(preferredMediaMetadata);
     }
-    // If a track switch was just requested from the Lock Screen while locked,
-    // help the newly loaded video start immediately without waiting for screen unlock.
+    // If a track switch was just requested (from UI or Lock Screen), YouTube's loadVideoById
+    // calls .pause() while tearing down the previous video before firing loadedmetadata/canplay
+    // for the new track. Clear that stale pause flag and kick playback immediately (an explicit
+    // userPause command clears lastTrackSwitchTs = 0 so it is never overridden).
     if (
       config.enabled &&
       config.preventWebKitPause &&
       isInTrackSwitchWindow() &&
       el.paused &&
-      !el.ended &&
-      userHitPause.get(el) !== true
+      !el.ended
     ) {
+      userHitPause.set(el, false);
       wasPlaying.set(el, true);
+      resumeAttempts.set(el, 0);
       safeCallOriginalPlay(el);
     }
   }
@@ -702,6 +705,7 @@
     }
 
     if (cmd === 'userPause') {
+      lastTrackSwitchTs = 0;
       for (const el of mediaElements) {
         if (!el.paused) {
           userHitPause.set(el, true);

@@ -134,15 +134,24 @@ try {
   })
   assert.equal(pipBlocked, true, 'webkitpresentationmodechanged must be blocked')
 
-  // 4. Device transition scenarios:
-  //    a) Foreground playback + native pause outside transition window -> stays paused (no fight!)
-  //    b) Lock / background transition (`prepareForBackground` + WebKit C++ pause) -> auto-resumes!
-  //    c) Unlock / foreground transition (`resumeAfterForeground` + WebKit C++ pause) -> auto-resumes!
-  //    d) Explicit JS `.pause()` / `userPause()` -> NEVER overridden!
+  // 4. Device transition scenarios + MediaSession Lock Screen Previous/Next Track enforcement
   const page2 = await context.newPage()
   await page2.addInitScript(() => {
     window.__playCalls = 0
     window.__pauseCalls = 0
+    window.__nativeActionHandlers = {}
+
+    if (navigator.mediaSession) {
+      const proto = Object.getPrototypeOf(navigator.mediaSession)
+      const orig = proto.setActionHandler
+      proto.setActionHandler = function (action, handler) {
+        window.__nativeActionHandlers[action] = handler
+        try {
+          return orig.call(this, action, handler)
+        } catch (_) {}
+      }
+    }
+
     HTMLMediaElement.prototype.play = function () {
       window.__playCalls += 1
       Object.defineProperty(this, 'paused', { configurable: true, get: () => false })
@@ -156,19 +165,44 @@ try {
     }
   })
   await page2.addInitScript({ content: mediaScript })
-  await page2.goto('data:text/html;charset=utf-8,' + encodeURIComponent('<html><body><video id="v"></video></body></html>'))
+  await page2.goto(
+    'data:text/html;charset=utf-8,' +
+      encodeURIComponent(
+        '<html><body><video id="v"></video><button aria-label="Предыдущий"></button><button aria-label="Следующий"></button></body></html>',
+      ),
+  )
 
-  const transitionCheck = await page2.evaluate(() => {
+  const transitionAndMediaSessionCheck = await page2.evaluate(() => {
     const v = document.getElementById('v')
+    let prevClicks = 0
+    let nextClicks = 0
+    document.querySelector('[aria-label="Предыдущий"]').addEventListener('click', () => {
+      prevClicks += 1
+    })
+    document.querySelector('[aria-label="Следующий"]').addEventListener('click', () => {
+      nextClicks += 1
+    })
+
+    // Site attempts to register ±10s seekbackward/seekforward (like YouTube does)
+    navigator.mediaSession.setActionHandler('seekbackward', () => {})
+    navigator.mediaSession.setActionHandler('seekforward', () => {})
 
     // Start playing
     v.play() // playCalls = 1
     const afterStart = window.__playCalls
 
-    // Outside any lock/unlock transition window: native pause (e.g. Lock Screen tap 5s later or AirPods out)
-    Object.defineProperty(v, 'paused', { configurable: true, get: () => true })
-    v.dispatchEvent(new Event('pause'))
-    const afterNativePauseOutsideTransition = window.__playCalls // must stay 1
+    const seekBackHandler = window.__nativeActionHandlers.seekbackward
+    const seekFwdHandler = window.__nativeActionHandlers.seekforward
+    const hasPrevHandler = typeof window.__nativeActionHandlers.previoustrack === 'function'
+    const hasNextHandler = typeof window.__nativeActionHandlers.nexttrack === 'function'
+
+    // Simulate Lock Screen tapping Next Track and Previous Track
+    window.__nativeActionHandlers.nexttrack({ action: 'nexttrack' })
+    window.__nativeActionHandlers.previoustrack({ action: 'previoustrack' })
+
+    // Simulate explicit pause + reset track switch guard via fresh element outside transition
+    v.pause()
+    const afterExplicitJsPause = window.__playCalls
 
     // Resume playing
     v.play() // playCalls = 2
@@ -186,50 +220,104 @@ try {
 
     // Explicit user pause via JS
     v.pause()
-    const afterExplicitJsPause = window.__playCalls // must stay 4
-
-    // Even if resumeAfterBackground runs after explicit user pause, must stay paused!
     window.__sinkBrowserMediaGuard.resumeAfterBackground()
     const afterBgFollowingUserPause = window.__playCalls // must stay 4
 
     return {
       afterStart,
-      afterNativePauseOutsideTransition,
+      seekBackHandler,
+      seekFwdHandler,
+      hasPrevHandler,
+      hasNextHandler,
+      prevClicks,
+      nextClicks,
+      afterExplicitJsPause,
       afterBackgroundWebKitPause,
       afterUnlockResume,
-      afterExplicitJsPause,
       afterBgFollowingUserPause,
     }
   })
 
-  assert.equal(transitionCheck.afterStart, 1)
+  assert.equal(transitionAndMediaSessionCheck.afterStart, 1)
   assert.equal(
-    transitionCheck.afterNativePauseOutsideTransition,
-    1,
-    'Native pause outside lock/unlock transition window must be respected on first tap',
+    transitionAndMediaSessionCheck.seekBackHandler,
+    null,
+    'seekbackward MUST be forced to null so iOS never shows -10s',
   )
   assert.equal(
-    transitionCheck.afterBackgroundWebKitPause,
-    3,
-    'WebKit C++ background pause during lock transition MUST trigger immediate resume',
+    transitionAndMediaSessionCheck.seekFwdHandler,
+    null,
+    'seekforward MUST be forced to null so iOS never shows +10s',
   )
-  assert.equal(
-    transitionCheck.afterUnlockResume,
-    4,
-    'Unlock transition MUST resume media if WebKit paused it during foregrounding',
-  )
-  assert.equal(
-    transitionCheck.afterExplicitJsPause,
-    4,
-    'Explicit JS pause MUST NOT be overridden',
-  )
-  assert.equal(
-    transitionCheck.afterBgFollowingUserPause,
-    4,
-    'Background resume guard MUST NOT unpause media that the user explicitly paused',
+  assert.equal(transitionAndMediaSessionCheck.hasPrevHandler, true, 'previoustrack MUST be registered')
+  assert.equal(transitionAndMediaSessionCheck.hasNextHandler, true, 'nexttrack MUST be registered')
+  assert.equal(transitionAndMediaSessionCheck.nextClicks, 1, 'Lock Screen Next MUST advance Sink/site track')
+  assert.equal(transitionAndMediaSessionCheck.prevClicks, 1, 'Lock Screen Previous MUST switch to previous track')
+  assert.equal(transitionAndMediaSessionCheck.afterExplicitJsPause, 1)
+  assert.equal(transitionAndMediaSessionCheck.afterBackgroundWebKitPause, 3)
+  assert.equal(transitionAndMediaSessionCheck.afterUnlockResume, 4)
+  assert.equal(transitionAndMediaSessionCheck.afterBgFollowingUserPause, 4)
+
+  // 5. Native pause outside any transition window stays paused (tested on a clean page)
+  const pageClean = await context.newPage()
+  await pageClean.addInitScript(() => {
+    window.__playCalls = 0
+    HTMLMediaElement.prototype.play = function () {
+      window.__playCalls += 1
+      Object.defineProperty(this, 'paused', { configurable: true, get: () => false })
+      this.dispatchEvent(new Event('playing'))
+      return Promise.resolve()
+    }
+  })
+  await pageClean.addInitScript({ content: mediaScript })
+  await pageClean.goto('data:text/html;charset=utf-8,' + encodeURIComponent('<html><body><video id="v"></video></body></html>'))
+  const cleanNativePauseCalls = await pageClean.evaluate(() => {
+    const v = document.getElementById('v')
+    v.play()
+    Object.defineProperty(v, 'paused', { configurable: true, get: () => true })
+    v.dispatchEvent(new Event('pause'))
+    return window.__playCalls
+  })
+  assert.equal(cleanNativePauseCalls, 1, 'Native pause outside lock/unlock transition window must be respected on first tap')
+
+  // 6. Cross-frame Lock Screen Next/Prev forwarding (YouTube iframe inside Sink parent frame)
+  const pageSinkFrames = await context.newPage()
+  await pageSinkFrames.addInitScript({ content: mediaScript })
+  const sinkParentHtml = `<!doctype html><html><body>
+    <button aria-label="Предыдущий" id="p"></button>
+    <button aria-label="Следующий" id="n"></button>
+    <iframe id="yt" srcdoc="<!doctype html><html><body><video id='ytv' muted></video></body></html>"></iframe>
+  </body></html>`
+  await pageSinkFrames.goto(`data:text/html;charset=utf-8,${encodeURIComponent(sinkParentHtml)}`)
+  await pageSinkFrames.evaluate(() => {
+    window.__parentPrev = 0
+    window.__parentNext = 0
+    document.getElementById('p').addEventListener('click', () => {
+      window.__parentPrev += 1
+    })
+    document.getElementById('n').addEventListener('click', () => {
+      window.__parentNext += 1
+    })
+  })
+  const ytFrame = pageSinkFrames.frames().find((f) => f !== pageSinkFrames.mainFrame())
+  assert.ok(ytFrame)
+  await ytFrame.addScriptTag({ content: mediaScript })
+  await ytFrame.evaluate(() => {
+    window.__sinkBrowserMediaGuard.nextTrack()
+    window.__sinkBrowserMediaGuard.prevTrack()
+  })
+  await pageSinkFrames.waitForTimeout(100)
+  const crossFrameCounts = await pageSinkFrames.evaluate(() => ({
+    prev: window.__parentPrev,
+    next: window.__parentNext,
+  }))
+  assert.deepEqual(
+    crossFrameCounts,
+    { prev: 1, next: 1 },
+    'Child YouTube iframe next/prev track actions MUST forward up to parent Sink player controls',
   )
 
-  // 5. Find-in-Page test
+  // 7. Find-in-Page test
   const findRes = await page.evaluate(() => {
     const first = window.__sinkFindInPage.find('музыка')
     const second = window.__sinkFindInPage.next()
@@ -242,7 +330,7 @@ try {
   assert.deepEqual(findRes.wrapped, { total: 2, current: 1 })
   assert.deepEqual(findRes.cleared, { total: 0, current: 0 })
 
-  // 6. SinkBridgeScript test
+  // 8. SinkBridgeScript test
   const page3 = await context.newPage()
   await page3.addInitScript(() => {
     window.__sinkMsgs = []
@@ -256,9 +344,11 @@ try {
       },
     }
   })
+  await page3.addInitScript({ content: mediaScript })
   await page3.addInitScript({ content: sinkBridgeScript })
   const sinkHtml = `<!doctype html><html><head><meta charset="utf-8"></head><body>
     <button class="btn--play" aria-label="Играть"></button>
+    <button aria-label="Предыдущий"></button>
     <button aria-label="Следующий"></button>
     <input class="player-chrome__scrub-input" type="range" min="0" max="214" value="42" />
   </body></html>`
@@ -267,6 +357,7 @@ try {
   const sinkBridgeRes = await page3.evaluate(() => {
     let playClicked = false
     let nextClicked = false
+    let prevClicked = false
     document.querySelector('.btn--play').addEventListener('click', (e) => {
       playClicked = true
       e.currentTarget.setAttribute('aria-label', 'Пауза')
@@ -274,18 +365,29 @@ try {
     document.querySelector('[aria-label="Следующий"]').addEventListener('click', () => {
       nextClicked = true
     })
+    document.querySelector('[aria-label="Предыдущий"]').addEventListener('click', () => {
+      prevClicked = true
+    })
     window.__sinkExtension.togglePlay()
     window.__sinkExtension.nextTrack()
+    window.__sinkExtension.prevTrack()
     window.__sinkExtension.syncNow()
     const last = window.__sinkMsgs[window.__sinkMsgs.length - 1]
-    return { playClicked, nextClicked, isPlaying: last?.player?.isPlaying, pos: last?.player?.positionSec }
+    return {
+      playClicked,
+      nextClicked,
+      prevClicked,
+      isPlaying: last?.player?.isPlaying,
+      pos: last?.player?.positionSec,
+    }
   })
   assert.equal(sinkBridgeRes.playClicked, true)
   assert.equal(sinkBridgeRes.nextClicked, true)
+  assert.equal(sinkBridgeRes.prevClicked, true)
   assert.equal(sinkBridgeRes.isPlaying, true)
   assert.equal(sinkBridgeRes.pos, 42)
 
-  console.log('OK: All Chromium engine tests passed (MediaBackgroundingScript, FindInPageScript, SinkBridgeScript).')
+  console.log('OK: All Chromium engine tests passed (MediaBackgroundingScript, MediaSession Prev/Next, Cross-frame forwarding, FindInPageScript, SinkBridgeScript).')
 } finally {
   await browser.close()
 }

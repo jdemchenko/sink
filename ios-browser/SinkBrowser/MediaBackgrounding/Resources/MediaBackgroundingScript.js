@@ -1,7 +1,7 @@
 // MediaBackgroundingScript.js
 // Injected via WKUserScript(injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
-// Brave-class all-frames media backgrounding + transition-window anti-pause guard.
-// Lets WebKit's native GPU audio session & Lock Screen Now Playing work cleanly without conflict.
+// Brave-class all-frames media backgrounding + transition-window anti-pause guard
+// + Lock Screen / Control Center Previous/Next Track enforcement (replaces ±10s skip controls).
 (() => {
   'use strict';
 
@@ -13,6 +13,7 @@
   const MESSAGE_PREFIX = '__SINK_BROWSER_MEDIA_CMD_V1__';
   const BACKGROUND_GUARD_WINDOW_MS = 2800;
   const FOREGROUND_GUARD_WINDOW_MS = 1800;
+  const TRACK_SWITCH_GUARD_WINDOW_MS = 4500;
 
   // Default runtime config; updated dynamically from Swift via __sinkBrowserMediaGuard.configure(...)
   const config = Object.assign(
@@ -49,6 +50,7 @@
   let lastBecameHiddenTs = 0;
   let lastBecameVisibleTs = 0;
   let lastNativeGuardTs = 0;
+  let lastTrackSwitchTs = 0;
 
   const userHitPause = new WeakMap();
   const wasPlaying = new WeakMap();
@@ -57,11 +59,16 @@
   const handledEvents = new WeakSet();
   let lastReportedPlaying = null;
 
+  function isInTrackSwitchWindow() {
+    return Date.now() - lastTrackSwitchTs <= TRACK_SWITCH_GUARD_WINDOW_MS;
+  }
+
   function isInTransitionGuardWindow() {
     const now = Date.now();
     if (now - lastBecameHiddenTs <= BACKGROUND_GUARD_WINDOW_MS) return true;
     if (now - lastBecameVisibleTs <= FOREGROUND_GUARD_WINDOW_MS) return true;
     if (now - lastNativeGuardTs <= BACKGROUND_GUARD_WINDOW_MS) return true;
+    if (now - lastTrackSwitchTs <= TRACK_SWITCH_GUARD_WINDOW_MS) return true;
     return false;
   }
 
@@ -115,7 +122,276 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 2. HTMLMediaElement play/pause prototype guard (Layer 2 — WebKit C++ pause)
+  // 2. Lock Screen / Control Center Previous & Next Track enforcement (no ±10s)
+  // ---------------------------------------------------------------------------
+  const mediaSessionProto =
+    typeof MediaSession !== 'undefined'
+      ? MediaSession.prototype
+      : navigator.mediaSession
+      ? Object.getPrototypeOf(navigator.mediaSession)
+      : null;
+
+  const origSetActionHandler =
+    mediaSessionProto && typeof mediaSessionProto.setActionHandler === 'function'
+      ? mediaSessionProto.setActionHandler
+      : null;
+
+  const siteActionHandlers = {
+    previoustrack: null,
+    nexttrack: null,
+  };
+
+  function safeSetNativeActionHandler(action, handler) {
+    if (!origSetActionHandler || !navigator.mediaSession) return;
+    try {
+      origSetActionHandler.call(navigator.mediaSession, action, handler);
+    } catch (_) {}
+  }
+
+  function isYouTubeHost() {
+    const host = (window.location.hostname || '').toLowerCase();
+    return host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be';
+  }
+
+  function extractYouTubeVideoId(urlStr) {
+    try {
+      const u = new URL(urlStr, window.location.href);
+      const v = u.searchParams.get('v');
+      if (v) return v;
+      if (u.pathname.startsWith('/shorts/')) return u.pathname.split('/')[2] || '';
+      if (u.pathname.startsWith('/embed/')) return u.pathname.split('/')[2] || '';
+    } catch (_) {}
+    return '';
+  }
+
+  function clickFirstVisibleButton(selectors) {
+    for (let i = 0; i < selectors.length; i++) {
+      let nodes;
+      try {
+        nodes = document.querySelectorAll(selectors[i]);
+      } catch (_) {
+        continue;
+      }
+      for (let j = 0; j < nodes.length; j++) {
+        const el = nodes[j];
+        if (!el || el.disabled) continue;
+        if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') continue;
+        try {
+          el.click();
+          return true;
+        } catch (_) {}
+      }
+    }
+    return false;
+  }
+
+  function triggerYouTubeFallback(direction) {
+    if (!isYouTubeHost()) return false;
+
+    if (direction === 'next') {
+      const nextSelectors = [
+        '.ytp-next-button',
+        'a.ytp-next-button',
+        '.player-controls-middle button[aria-label*="Next" i]',
+        '.player-controls-middle button[aria-label*="Следующ" i]',
+        'button[aria-label="Next video"]',
+        'button[aria-label="Следующее видео"]',
+        'button[aria-label*="Next video" i]',
+        'button[aria-label*="Следующее видео" i]',
+        'button[aria-label*="Next track" i]',
+        'button[aria-label*="Следующий трек" i]',
+      ];
+      if (clickFirstVisibleButton(nextSelectors)) return true;
+
+      // Mobile YouTube watch page fallback: navigate to the first "Up Next" video link
+      const currentId = extractYouTubeVideoId(window.location.href);
+      const watchLinks = document.querySelectorAll(
+        'ytm-compact-video-renderer a[href*="/watch?v="], ytm-video-with-context-renderer a[href*="/watch?v="], ytd-compact-video-renderer a[href*="/watch?v="], a[href*="/watch?v="]'
+      );
+      for (let i = 0; i < watchLinks.length; i++) {
+        const link = watchLinks[i];
+        const href = link.getAttribute('href');
+        if (!href) continue;
+        const candidateId = extractYouTubeVideoId(href);
+        if (candidateId && candidateId !== currentId) {
+          try {
+            link.click();
+            return true;
+          } catch (_) {
+            window.location.href = new URL(href, window.location.origin).href;
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    // Previous video on YouTube
+    const prevSelectors = [
+      '.ytp-prev-button',
+      'a.ytp-prev-button',
+      '.player-controls-middle button[aria-label*="Previous" i]',
+      '.player-controls-middle button[aria-label*="Предыдущ" i]',
+      'button[aria-label="Previous video"]',
+      'button[aria-label="Предыдущее видео"]',
+      'button[aria-label*="Previous video" i]',
+      'button[aria-label*="Предыдущее видео" i]',
+      'button[aria-label*="Previous track" i]',
+      'button[aria-label*="Предыдущий трек" i]',
+    ];
+    if (clickFirstVisibleButton(prevSelectors)) return true;
+
+    if (window.history && window.history.length > 1) {
+      window.history.back();
+      return true;
+    }
+
+    const media = findPrimaryMediaElement();
+    if (media) {
+      try {
+        media.currentTime = 0;
+        safeCallOriginalPlay(media);
+        return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  function tryTriggerTrackSwitchInCurrentDocument(direction) {
+    // 1. Built-in Sink SPA controls (works in Sink Extension AND in a normal browser tab)
+    if (window.__sinkExtension) {
+      const ok =
+        direction === 'next'
+          ? window.__sinkExtension.nextTrack()
+          : window.__sinkExtension.prevTrack();
+      if (ok) return true;
+    }
+
+    const sinkSelectors =
+      direction === 'next'
+        ? ['button[aria-label="Следующий"]', 'button[aria-label*="Next track" i]']
+        : ['button[aria-label="Предыдущий"]', 'button[aria-label*="Previous track" i]'];
+    if (clickFirstVisibleButton(sinkSelectors)) return true;
+
+    // 2. Site's own MediaSession track handler (e.g. YouTube playlist, Spotify, Yandex Music)
+    const actionKey = direction === 'next' ? 'nexttrack' : 'previoustrack';
+    const siteHandler = siteActionHandlers[actionKey];
+    if (typeof siteHandler === 'function') {
+      const beforeHref = window.location.href;
+      const activeEl = findPrimaryMediaElement();
+      const beforeSrc = activeEl ? activeEl.currentSrc || activeEl.src : '';
+      try {
+        siteHandler({ action: actionKey });
+      } catch (_) {}
+
+      // On m.youtube.com single watch pages, YouTube's handler can be a no-op; verify and fall back cleanly.
+      if (isYouTubeHost()) {
+        window.setTimeout(() => {
+          const curEl = findPrimaryMediaElement();
+          const afterSrc = curEl ? curEl.currentSrc || curEl.src : '';
+          if (window.location.href === beforeHref && afterSrc === beforeSrc) {
+            triggerYouTubeFallback(direction);
+          }
+        }, 350);
+      }
+      return true;
+    }
+
+    // 3. YouTube DOM / Up-Next fallback
+    if (triggerYouTubeFallback(direction)) return true;
+
+    return false;
+  }
+
+  function armTrackSwitchPlayback() {
+    lastTrackSwitchTs = Date.now();
+    lastNativeGuardTs = Date.now();
+    const mediaElements = Array.from(document.querySelectorAll('video, audio'));
+    for (const el of mediaElements) {
+      userHitPause.set(el, false);
+      wasPlaying.set(el, true);
+      resumeAttempts.set(el, 0);
+    }
+  }
+
+  function handleRemoteTrackSwitch(direction) {
+    armTrackSwitchPlayback();
+
+    // If we are inside an embedded iframe (such as YouTube IFrame inside Sink),
+    // forward the track switch up to window.top so the parent playlist queue advances.
+    if (window !== window.top) {
+      try {
+        window.top.postMessage(
+          { [MESSAGE_PREFIX]: true, cmd: 'remoteTrackSwitch', payload: { direction } },
+          '*'
+        );
+        return;
+      } catch (_) {}
+    }
+
+    tryTriggerTrackSwitchInCurrentDocument(direction);
+    broadcastToChildFrames('armTrackSwitchPlayback');
+  }
+
+  function handleMediaSessionPrev() {
+    handleRemoteTrackSwitch('prev');
+  }
+
+  function handleMediaSessionNext() {
+    handleRemoteTrackSwitch('next');
+  }
+
+  function enforceTrackSwitchMediaSession() {
+    if (!origSetActionHandler || !navigator.mediaSession) return;
+    // Critical iOS WebKit rule: clear seekbackward/seekforward to null AND register
+    // previoustrack/nexttrack (re-applied on every play/playing/loadedmetadata) so Lock Screen
+    // and Control Center show Previous/Next Track buttons instead of ±10s skip buttons.
+    safeSetNativeActionHandler('seekbackward', null);
+    safeSetNativeActionHandler('seekforward', null);
+    safeSetNativeActionHandler('previoustrack', handleMediaSessionPrev);
+    safeSetNativeActionHandler('nexttrack', handleMediaSessionNext);
+  }
+
+  function installMediaSessionTrackControls() {
+    if (!origSetActionHandler || !mediaSessionProto) return;
+    try {
+      mediaSessionProto.setActionHandler = function sinkWrappedSetActionHandler(action, handler) {
+        if (action === 'seekbackward' || action === 'seekforward') {
+          // Never allow sites to turn Lock Screen side buttons into ±10s skip controls.
+          return origSetActionHandler.call(this, action, null);
+        }
+        if (action === 'previoustrack') {
+          siteActionHandlers.previoustrack = typeof handler === 'function' ? handler : null;
+          return origSetActionHandler.call(this, 'previoustrack', handleMediaSessionPrev);
+        }
+        if (action === 'nexttrack') {
+          siteActionHandlers.nexttrack = typeof handler === 'function' ? handler : null;
+          return origSetActionHandler.call(this, 'nexttrack', handleMediaSessionNext);
+        }
+        return origSetActionHandler.call(this, action, handler);
+      };
+    } catch (_) {}
+
+    enforceTrackSwitchMediaSession();
+  }
+
+  function applyMediaMetadata(meta) {
+    if (!meta || !navigator.mediaSession || typeof MediaMetadata === 'undefined') return;
+    try {
+      const artwork = meta.artworkUrl
+        ? [{ src: meta.artworkUrl, sizes: '512x512', type: 'image/jpeg' }]
+        : [];
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: meta.title || 'Синк',
+        artist: meta.artist || '',
+        album: meta.album || 'Синк',
+        artwork,
+      });
+    } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // 3. HTMLMediaElement play/pause prototype guard (Layer 2 — WebKit C++ pause)
   // ---------------------------------------------------------------------------
   const originalPlay = HTMLMediaElement.prototype.play;
   const originalPause = HTMLMediaElement.prototype.pause;
@@ -125,6 +401,7 @@
     wasPlaying.set(this, true);
     resumeAttempts.set(this, 0);
     attachMediaListeners(this);
+    enforceTrackSwitchMediaSession();
     return originalPlay.apply(this, arguments);
   };
 
@@ -166,7 +443,30 @@
     userHitPause.set(el, false);
     wasPlaying.set(el, true);
     resumeAttempts.set(el, 0);
+    enforceTrackSwitchMediaSession();
+    try {
+      if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
+    } catch (_) {}
     reportMediaState(el, true);
+  }
+
+  function handleElementLoadedMedia(el, event) {
+    if (!isMediaElement(el) || markEventHandled(event)) return;
+    attachMediaListeners(el);
+    enforceTrackSwitchMediaSession();
+    // If a track switch was just requested from the Lock Screen while locked,
+    // help the newly loaded video start immediately without waiting for screen unlock.
+    if (
+      config.enabled &&
+      config.preventWebKitPause &&
+      isInTrackSwitchWindow() &&
+      el.paused &&
+      !el.ended &&
+      userHitPause.get(el) !== true
+    ) {
+      wasPlaying.set(el, true);
+      safeCallOriginalPlay(el);
+    }
   }
 
   function handleElementPause(el, event) {
@@ -188,7 +488,7 @@
       const attempts = resumeAttempts.get(el) || 0;
       if (attempts < 4) {
         resumeAttempts.set(el, attempts + 1);
-        // WebKit C++ PlatformMediaSession paused <video> during background/foreground transition
+        // WebKit C++ PlatformMediaSession paused <video> during lock/unlock/track-switch
         // without calling JS HTMLMediaElement.prototype.pause. Resume immediately.
         safeCallOriginalPlay(el);
         return;
@@ -200,6 +500,9 @@
     if (!shouldGuard) {
       wasPlaying.set(el, false);
     }
+    try {
+      if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
+    } catch (_) {}
     reportMediaState(el, true);
   }
 
@@ -222,6 +525,8 @@
     // Direct listeners catch Shadow DOM media elements too (no MutationObserver needed).
     el.addEventListener('play', (e) => handleElementPlay(el, e), true);
     el.addEventListener('playing', (e) => handleElementPlay(el, e), true);
+    el.addEventListener('loadedmetadata', (e) => handleElementLoadedMedia(el, e), true);
+    el.addEventListener('canplay', (e) => handleElementLoadedMedia(el, e), true);
     el.addEventListener('pause', (e) => handleElementPause(el, e), true);
     el.addEventListener('ended', (e) => handleElementEnded(el, e), true);
     el.addEventListener('webkitpresentationmodechanged', handlePiPPresentationMode, true);
@@ -232,13 +537,15 @@
     // with zero MutationObserver CPU overhead on heavy SPAs like YouTube.
     document.addEventListener('play', (e) => handleElementPlay(e.target, e), true);
     document.addEventListener('playing', (e) => handleElementPlay(e.target, e), true);
+    document.addEventListener('loadedmetadata', (e) => handleElementLoadedMedia(e.target, e), true);
+    document.addEventListener('canplay', (e) => handleElementLoadedMedia(e.target, e), true);
     document.addEventListener('pause', (e) => handleElementPause(e.target, e), true);
     document.addEventListener('ended', (e) => handleElementEnded(e.target, e), true);
     document.addEventListener('webkitpresentationmodechanged', handlePiPPresentationMode, true);
   }
 
   // ---------------------------------------------------------------------------
-  // 3. Lightweight playback telemetry to Swift (tab speaker badge only)
+  // 4. Lightweight playback telemetry to Swift (tab speaker badge only)
   // ---------------------------------------------------------------------------
   function findPrimaryMediaElement() {
     const all = Array.from(document.querySelectorAll('video, audio'));
@@ -284,7 +591,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 4. Native-to-JS & Cross-frame control commands (PR #40830 + Foreground Guard)
+  // 5. Native-to-JS & Cross-frame control commands (PR #40830 + Track Switching)
   // ---------------------------------------------------------------------------
   function broadcastToChildFrames(cmd, payload) {
     const frames = document.querySelectorAll('iframe');
@@ -329,12 +636,14 @@
           attachMediaListeners(el);
         }
       }
+      enforceTrackSwitchMediaSession();
       broadcastToChildFrames('prepareForBackground');
       return;
     }
 
     if (cmd === 'resumeAfterBackground') {
       resumeInterruptedMedia(mediaElements);
+      enforceTrackSwitchMediaSession();
       broadcastToChildFrames('resumeAfterBackground');
       return;
     }
@@ -342,7 +651,29 @@
     if (cmd === 'resumeAfterForeground') {
       lastBecameVisibleTs = Date.now();
       resumeInterruptedMedia(mediaElements);
+      enforceTrackSwitchMediaSession();
       broadcastToChildFrames('resumeAfterForeground');
+      return;
+    }
+
+    if (cmd === 'armTrackSwitchPlayback') {
+      armTrackSwitchPlayback();
+      enforceTrackSwitchMediaSession();
+      broadcastToChildFrames('armTrackSwitchPlayback');
+      return;
+    }
+
+    if (cmd === 'remoteTrackSwitch' && payload && (payload.direction === 'next' || payload.direction === 'prev')) {
+      armTrackSwitchPlayback();
+      tryTriggerTrackSwitchInCurrentDocument(payload.direction);
+      broadcastToChildFrames('armTrackSwitchPlayback');
+      return;
+    }
+
+    if (cmd === 'updateMediaMetadata' && payload && typeof payload === 'object') {
+      applyMediaMetadata(payload);
+      enforceTrackSwitchMediaSession();
+      broadcastToChildFrames('updateMediaMetadata', payload);
       return;
     }
 
@@ -410,6 +741,10 @@
     prepareForBackground: () => handleCommand('prepareForBackground'),
     resumeAfterBackground: () => handleCommand('resumeAfterBackground'),
     resumeAfterForeground: () => handleCommand('resumeAfterForeground'),
+    armTrackSwitchPlayback: () => handleCommand('armTrackSwitchPlayback'),
+    nextTrack: () => handleRemoteTrackSwitch('next'),
+    prevTrack: () => handleRemoteTrackSwitch('prev'),
+    updateMediaMetadata: (meta) => handleCommand('updateMediaMetadata', meta),
     userPause: () => handleCommand('userPause'),
     userPlay: () => handleCommand('userPlay'),
     userTogglePlay: () => handleCommand('userTogglePlay'),
@@ -422,5 +757,6 @@
   };
 
   installVisibilitySpoof();
+  installMediaSessionTrackControls();
   installDocumentCaptureListeners();
 })();

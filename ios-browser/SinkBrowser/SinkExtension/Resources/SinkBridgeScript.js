@@ -1,6 +1,6 @@
 // SinkBridgeScript.js
 // Injected into the embedded Sink web app (sink.apps.grok.bot) so native browser chrome,
-// mini-player, and extension panels stay in two-way sync without conflicting with WebKit's audio session.
+// mini-player, extension panels, and WebKit Lock Screen metadata stay in two-way sync.
 (() => {
   'use strict';
 
@@ -10,6 +10,7 @@
   const LIBRARY_KEY = 'sink.library.v1';
   const PLAYER_KEY = 'sink.player.v1';
   let lastSnapshotJson = '';
+  let lastMetadataKey = '';
 
   function postToNative(payload) {
     const handler =
@@ -80,8 +81,27 @@
     };
   }
 
+  function pushLockScreenMetadata(snap) {
+    if (!window.__sinkBrowserMediaGuard || !window.__sinkBrowserMediaGuard.updateMediaMetadata) return;
+    const trackId = snap.player && snap.player.currentTrackId;
+    const track = trackId && snap.library && snap.library.tracks ? snap.library.tracks[trackId] : null;
+    if (!track) return;
+
+    const meta = {
+      title: track.title || 'Синк',
+      artist: track.artist || '',
+      album: 'Синк',
+      artworkUrl: track.artworkUrl || '',
+    };
+    const key = `${trackId}|${meta.title}|${meta.artist}|${meta.artworkUrl}`;
+    if (key === lastMetadataKey) return;
+    lastMetadataKey = key;
+    window.__sinkBrowserMediaGuard.updateMediaMetadata(meta);
+  }
+
   function emitSnapshot(force) {
     const snap = readSnapshot();
+    pushLockScreenMetadata(snap);
     const json = JSON.stringify(snap);
     if (!force && json === lastSnapshotJson) return;
     lastSnapshotJson = json;
@@ -149,8 +169,20 @@
       return true;
     },
 
-    nextTrack: () => clickSelector('[aria-label="Следующий"]'),
-    prevTrack: () => clickSelector('[aria-label="Предыдущий"]'),
+    nextTrack: () => {
+      if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.armTrackSwitchPlayback) {
+        window.__sinkBrowserMediaGuard.armTrackSwitchPlayback();
+      }
+      return clickSelector('[aria-label="Следующий"]');
+    },
+
+    prevTrack: () => {
+      if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.armTrackSwitchPlayback) {
+        window.__sinkBrowserMediaGuard.armTrackSwitchPlayback();
+      }
+      return clickSelector('[aria-label="Предыдущий"]');
+    },
+
     toggleShuffle: () => clickSelector('[aria-label*="перемешивание"]'),
     toggleRepeat: () => clickSelector('[aria-label="Повтор"]'),
     toggleVideoDock: () => clickSelector('[aria-label*="видео"]'),

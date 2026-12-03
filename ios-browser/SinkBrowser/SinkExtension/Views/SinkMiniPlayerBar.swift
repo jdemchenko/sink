@@ -39,6 +39,16 @@ struct SinkMiniPlayerBar: View {
 
                 HStack(spacing: 4) {
                     Button {
+                        sink.prevTrack()
+                    } label: {
+                        Image(systemName: "backward.end.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 32, height: 34)
+                    }
+                    .accessibilityLabel("Предыдущий трек")
+
+                    Button {
                         sink.togglePlay()
                     } label: {
                         Image(systemName: sink.player.isPlaying ? "pause.fill" : "play.fill")
@@ -52,10 +62,10 @@ struct SinkMiniPlayerBar: View {
                     Button {
                         sink.nextTrack()
                     } label: {
-                        Image(systemName: "forward.fill")
+                        Image(systemName: "forward.end.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 34, height: 34)
+                            .frame(width: 32, height: 34)
                     }
                     .accessibilityLabel("Следующий трек")
                 }

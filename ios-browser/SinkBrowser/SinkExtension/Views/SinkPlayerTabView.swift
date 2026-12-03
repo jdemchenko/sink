@@ -78,11 +78,11 @@ struct SinkPlayerTabView: View {
                     Button {
                         sink.prevTrack()
                     } label: {
-                        Image(systemName: "backward.fill")
+                        Image(systemName: "backward.end.fill")
                             .font(.title2)
                     }
                     .disabled(track == nil)
-                    .accessibilityLabel("Предыдущий")
+                    .accessibilityLabel("Предыдущий трек")
 
                     Button {
                         if track != nil {
@@ -104,11 +104,11 @@ struct SinkPlayerTabView: View {
                     Button {
                         sink.nextTrack()
                     } label: {
-                        Image(systemName: "forward.fill")
+                        Image(systemName: "forward.end.fill")
                             .font(.title2)
                     }
                     .disabled(track == nil)
-                    .accessibilityLabel("Следующий")
+                    .accessibilityLabel("Следующий трек")
 
                     Button {
                         sink.toggleRepeat()

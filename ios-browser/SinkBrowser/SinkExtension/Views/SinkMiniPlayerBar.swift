@@ -4,6 +4,9 @@ struct SinkMiniPlayerBar: View {
     @ObservedObject var sink: SinkExtensionController
     let backgroundAudioEnabled: Bool
     let onTapExpand: () -> Void
+    let onHide: () -> Void
+
+    @State private var dragOffset: CGFloat = 0
 
     private func progressFraction(for track: SinkTrack) -> Double {
         guard track.durationSec > 0 else { return 0 }
@@ -72,13 +75,23 @@ struct SinkMiniPlayerBar: View {
                             Image(systemName: "forward.end.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.9))
-                                .frame(width: 34, height: 36)
+                                .frame(width: 32, height: 36)
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Следующий трек")
+
+                        Button(action: onHide) {
+                            Image(systemName: "chevron.down")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.65))
+                                .frame(width: 28, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Скрыть мини-плеер")
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.leading, 12)
+                .padding(.trailing, 8)
                 .padding(.vertical, 8)
 
                 // Thin progress bar along bottom edge
@@ -105,6 +118,36 @@ struct SinkMiniPlayerBar: View {
             )
             .padding(.horizontal, 10)
             .padding(.bottom, 4)
+            .offset(y: dragOffset)
+            .opacity(Double(max(0.35, 1.0 - (dragOffset / 120.0))))
+            .gesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        guard value.translation.height > 0,
+                              abs(value.translation.height) > abs(value.translation.width)
+                        else { return }
+                        dragOffset = min(90, value.translation.height)
+                    }
+                    .onEnded { value in
+                        let shouldHide = value.translation.height > 28 || value.predictedEndTranslation.height > 56
+                        if shouldHide {
+                            dragOffset = 0
+                            onHide()
+                        } else {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                dragOffset = 0
+                            }
+                        }
+                    }
+            )
+            .contextMenu {
+                Button(action: onTapExpand) {
+                    Label("Открыть плеер", systemImage: "music.note")
+                }
+                Button(action: onHide) {
+                    Label("Скрыть мини-плеер", systemImage: "chevron.down.circle")
+                }
+            }
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }

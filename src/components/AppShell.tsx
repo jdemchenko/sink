@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { BrandMark } from './BrandMark'
 import { artworkForTrack, sharedArtworkUrls } from './CoverThumb'
@@ -9,8 +9,19 @@ import { useApp } from '../lib/AppContext'
 import './AppShell.css'
 import './ui.css'
 
+const PLAYER_HIDDEN_STORAGE_KEY = 'sink.playerHidden'
+
+function readPlayerHiddenPref(): boolean {
+  try {
+    return window.localStorage.getItem(PLAYER_HIDDEN_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
 export function AppShell() {
   const navigate = useNavigate()
+  const [playerHidden, setPlayerHidden] = useState<boolean>(readPlayerHiddenPref)
   const {
     library,
     player,
@@ -46,8 +57,20 @@ export function AppShell() {
     }
   }
 
+  function handleTogglePlayerHidden() {
+    setPlayerHidden((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(PLAYER_HIDDEN_STORAGE_KEY, next ? '1' : '0')
+      } catch {
+        // Ignore storage quota / privacy mode failures
+      }
+      return next
+    })
+  }
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${playerHidden ? 'is-player-hidden' : ''}`}>
       <a className="skip-link" href="#main">
         К содержимому
       </a>
@@ -90,6 +113,8 @@ export function AppShell() {
         videoOpen={player.videoOpen}
         lyricsOpen={lyricsOpenForCurrent}
         embedError={player.embedError}
+        hidden={playerHidden}
+        onToggleHidden={handleTogglePlayerHidden}
         onTogglePlay={togglePlay}
         onPrev={skipPrev}
         onNext={() => skipNext()}

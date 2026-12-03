@@ -638,6 +638,66 @@ try {
     assert.ok(spaAudit.lastNativeTrackId, 'Native bridge must receive synced trackId')
     assert.equal(spaAudit.lastNativeShuffle, true, 'Native bridge must receive synced shuffle flag')
 
+    // 6b. Hide/Restore Player Chrome E2E (persists across reload, keeps YoutubePlayer & bridge working)
+    const hideCheck = await spaPage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const hideBtn = document.querySelector('button[aria-label="Скрыть плеер"]')
+      if (!hideBtn) return { missingHideBtn: true }
+      const beforeTrackId = window.__sinkApp.getState().player.currentTrackId
+      hideBtn.click()
+      await wait(80)
+
+      const shellHidden = document.querySelector('.app-shell')?.classList.contains('is-player-hidden') === true
+      const footerHidden = document.querySelector('.player-chrome')?.classList.contains('is-hidden') === true
+      const restoreVisible = Boolean(document.querySelector('button[aria-label="Показать плеер"]'))
+      const ytDockMounted = Boolean(document.querySelector('.yt-dock .yt-player-host'))
+      const storedAfterHide = window.localStorage.getItem('sink.playerHidden')
+
+      // Next track via native bridge must STILL work while player chrome is hidden
+      window.__sinkExtension.nextTrack()
+      await wait(100)
+      const trackAfterHiddenNext = window.__sinkApp.getState().player.currentTrackId
+
+      return {
+        missingHideBtn: false,
+        shellHidden,
+        footerHidden,
+        restoreVisible,
+        ytDockMounted,
+        storedAfterHide,
+        nextStillWorked: trackAfterHiddenNext !== beforeTrackId,
+      }
+    })
+    assert.equal(hideCheck.missingHideBtn, false, 'PlayerChrome MUST expose Скрыть плеер button')
+    assert.equal(hideCheck.shellHidden, true, 'Hiding player MUST apply .app-shell.is-player-hidden')
+    assert.equal(hideCheck.footerHidden, true, 'Hiding player MUST apply .player-chrome.is-hidden')
+    assert.equal(hideCheck.restoreVisible, true, 'Hiding player MUST show Показать плеер restore pill')
+    assert.equal(hideCheck.ytDockMounted, true, 'Hiding player MUST keep YoutubePlayer mounted in DOM')
+    assert.equal(hideCheck.storedAfterHide, '1', 'Hiding player MUST persist sink.playerHidden=1')
+    assert.equal(hideCheck.nextStillWorked, true, 'Native bridge nextTrack MUST still work when player UI is hidden')
+
+    // Reload SPA and confirm hidden preference persisted, then restore
+    await spaPage.reload({ waitUntil: 'networkidle' })
+    await spaPage.waitForFunction(() => Boolean(window.__sinkApp), { timeout: 5000 })
+    const restoreCheck = await spaPage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const persistedHidden =
+        document.querySelector('.app-shell')?.classList.contains('is-player-hidden') === true &&
+        document.querySelector('.player-chrome')?.classList.contains('is-hidden') === true
+      const restoreBtn = document.querySelector('button[aria-label="Показать плеер"]')
+      if (restoreBtn) restoreBtn.click()
+      await wait(80)
+      const visibleAgain =
+        document.querySelector('.app-shell')?.classList.contains('is-player-hidden') === false &&
+        document.querySelector('.player-chrome')?.classList.contains('is-hidden') === false &&
+        !document.querySelector('button[aria-label="Показать плеер"]')
+      const storedAfterRestore = window.localStorage.getItem('sink.playerHidden')
+      return { persistedHidden, visibleAgain, storedAfterRestore }
+    })
+    assert.equal(restoreCheck.persistedHidden, true, 'Hidden player state MUST persist across reload')
+    assert.equal(restoreCheck.visibleAgain, true, 'Clicking Показать плеер MUST restore PlayerChrome')
+    assert.equal(restoreCheck.storedAfterRestore, '0', 'Restoring player MUST persist sink.playerHidden=0')
+
     // 7. Cold-start Play E2E: tap Play BEFORE window.__sinkApp mounts AND BEFORE YT.Player.onReady fires
     const coldPage = await browser.newPage()
     await coldPage.addInitScript(

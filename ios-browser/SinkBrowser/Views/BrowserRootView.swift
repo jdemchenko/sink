@@ -60,6 +60,12 @@ struct BrowserRootView: View {
                         backgroundAudioEnabled: settings.backgroundAudioEnabled,
                         onTapExpand: {
                             coordinator.openSinkExtension(tab: .player)
+                        },
+                        onHide: {
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                settings.showFloatingSinkMiniPlayer = false
+                            }
+                            coordinator.showToast("Мини-плеер скрыт")
                         }
                     )
                     .padding(.top, 4)
@@ -71,9 +77,12 @@ struct BrowserRootView: View {
                     coordinator: coordinator,
                     tabCount: tabManager.visibleTabs.count,
                     isPrivateMode: tabManager.isPrivateMode,
-                    isSinkPlaying: sink.player.isPlaying
+                    isSinkPlaying: sink.player.isPlaying,
+                    isMiniPlayerVisible: settings.showFloatingSinkMiniPlayer
                 )
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.88), value: settings.showFloatingSinkMiniPlayer)
+            .animation(.spring(response: 0.28, dampingFraction: 0.88), value: sink.hasActiveTrack)
             .background(Color(uiColor: .systemBackground))
             .zIndex(0)
 
@@ -100,7 +109,7 @@ struct BrowserRootView: View {
             TabSwitcherView(coordinator: coordinator, tabManager: tabManager)
         }
         .sheet(isPresented: $coordinator.isSinkExtensionPresented) {
-            SinkExtensionSheetView(coordinator: coordinator, sink: sink)
+            SinkExtensionSheetView(coordinator: coordinator, sink: sink, settings: settings)
                 .presentationDetents([.large, .fraction(0.75)])
                 .presentationDragIndicator(.visible)
         }

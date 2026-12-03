@@ -3,6 +3,7 @@ import SwiftUI
 struct SinkExtensionSheetView: View {
     @ObservedObject var coordinator: AppCoordinator
     @ObservedObject var sink: SinkExtensionController
+    @ObservedObject var settings: BrowserSettings
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -72,6 +73,14 @@ struct SinkExtensionSheetView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 12) {
                         Menu {
+                            Button {
+                                settings.showFloatingSinkMiniPlayer.toggle()
+                            } label: {
+                                Label(
+                                    settings.showFloatingSinkMiniPlayer ? "Скрыть мини-плеер в браузере" : "Показать мини-плеер в браузере",
+                                    systemImage: settings.showFloatingSinkMiniPlayer ? "eye.slash" : "eye"
+                                )
+                            }
                             Button {
                                 coordinator.openSinkInBrowserTab()
                             } label: {

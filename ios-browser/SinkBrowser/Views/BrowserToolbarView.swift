@@ -7,6 +7,7 @@ struct BrowserToolbarView: View {
     let tabCount: Int
     let isPrivateMode: Bool
     let isSinkPlaying: Bool
+    let isMiniPlayerVisible: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -185,6 +186,19 @@ struct BrowserToolbarView: View {
                             coordinator.openSinkExtension(tab: .importLink)
                         } label: {
                             Label("Импорт в Синк", systemImage: "waveform.badge.plus")
+                        }
+
+                        Button {
+                            let nextVisible = !isMiniPlayerVisible
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                coordinator.settings.showFloatingSinkMiniPlayer = nextVisible
+                            }
+                            coordinator.showToast(nextVisible ? "Мини-плеер показан" : "Мини-плеер скрыт")
+                        } label: {
+                            Label(
+                                isMiniPlayerVisible ? "Скрыть мини-плеер" : "Показать мини-плеер",
+                                systemImage: isMiniPlayerVisible ? "chevron.down.circle" : "music.note"
+                            )
                         }
                     }
 

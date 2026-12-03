@@ -619,7 +619,8 @@ final class SinkEmbeddedServer: @unchecked Sendable {
             if let alt = await SinkSourceFetchers.findEmbeddableAlternative(
                 title: title,
                 artist: artist,
-                excludeVideoIds: excludeSet
+                excludeVideoIds: excludeSet,
+                durationMs: inspectedCurrent?.durationMs
             ) {
                 let payload: [String: Any] = [
                     "ok": true,

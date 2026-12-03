@@ -808,7 +808,8 @@ enum SinkSourceFetchers {
     static func findEmbeddableAlternative(
         title: String,
         artist: String,
-        excludeVideoIds: Set<String>
+        excludeVideoIds: Set<String>,
+        durationMs: Int? = nil
     ) async -> YouTubeEmbedAlternative? {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -819,16 +820,16 @@ enum SinkSourceFetchers {
         // searching the title alone first avoids locking onto the non-embeddable reupload channel.
         let titleHasArtistSeparator = cleanTitle.range(of: #"[-–—]"#, options: .regularExpression) != nil
         var queries: [String] = []
-        if titleHasArtistSeparator || cleanArtist.isEmpty || cleanArtist.caseInsensitiveCompare("YouTube") == .orderedSame {
+        if titleHasArtistSeparator || isPlaceholderArtist(cleanArtist) {
             queries.append(cleanTitle)
             queries.append("\(cleanTitle) audio")
-            if !cleanArtist.isEmpty && cleanArtist.caseInsensitiveCompare("YouTube") != .orderedSame {
+            if !isPlaceholderArtist(cleanArtist) {
                 queries.append("\(cleanArtist) \(cleanTitle)")
             }
         } else {
-            queries.append("\(cleanArtist) \(cleanTitle)")
-            queries.append("\(cleanArtist) \(cleanTitle) audio")
-            queries.append(cleanTitle)
+            queries.append("\(cleanArtist) - \(cleanTitle) audio")
+            queries.append("\(cleanArtist) - \(cleanTitle)")
+            queries.append("\(cleanArtist) \(cleanTitle) topic")
         }
 
         var collected: [SinkYouTubeSearchHit] = []
@@ -836,25 +837,25 @@ enum SinkSourceFetchers {
         for query in queries {
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
-            if let hits = try? await searchYouTube(query: trimmed, limit: 8) {
+            if let hits = try? await searchYouTube(query: trimmed, limit: 10) {
                 for hit in hits where !seenIds.contains(hit.videoId) {
                     seenIds.insert(hit.videoId)
                     collected.append(hit)
                 }
             }
-            if collected.count >= 10 { break }
+            if collected.count >= 12 { break }
         }
 
         guard !collected.isEmpty else { return nil }
 
-        // When scoring a YouTube track whose title already embeds "Artist - Song", treat
-        // artist as empty if channel is a third-party reuploader so Topic/official uploads rank high.
-        let effectiveArtist = titleHasArtistSeparator ? "" : cleanArtist
+        // When scoring a YouTube track whose title already embeds "Artist - Song", split out
+        // artist & song so we strictly match BOTH instead of falling back to an unrelated video.
+        let (probeArtist, probeTitle) = splitEmbeddedArtistAndTitle(title: cleanTitle, artist: cleanArtist)
         let probeTrack = SinkSourceTrack(
             sourceId: "probe",
-            title: cleanTitle,
-            artist: effectiveArtist,
-            durationMs: nil,
+            title: probeTitle,
+            artist: probeArtist,
+            durationMs: durationMs,
             artworkUrl: nil,
             sourceUrl: nil
         )
@@ -862,8 +863,9 @@ enum SinkSourceFetchers {
             .map { (hit: $0, score: scoreHit(track: probeTrack, hit: $0)) }
             .sorted { $0.score > $1.score }
 
-        let candidates = ranked.filter { $0.score >= 0.25 }.prefix(6)
-        let shortlist = candidates.isEmpty ? Array(ranked.prefix(4)) : Array(candidates)
+        // Never fall back to unrelated wrong tracks when no candidate clears the confidence gate.
+        let shortlist = Array(ranked.filter { $0.score >= 0.45 }.prefix(6))
+        guard !shortlist.isEmpty else { return nil }
 
         for candidate in shortlist {
             let hit = candidate.hit
@@ -894,7 +896,8 @@ enum SinkSourceFetchers {
                 if let alt = await findEmbeddableAlternative(
                     title: track.title,
                     artist: track.artist,
-                    excludeVideoIds: [track.sourceId]
+                    excludeVideoIds: [track.sourceId],
+                    durationMs: resolvedDurationMs
                 ) {
                     return SinkMatchedTrack(
                         id: "yt-\(track.sourceId)",
@@ -929,30 +932,50 @@ enum SinkSourceFetchers {
             )
         }
 
-        let query = "\(track.artist) \(track.title)".trimmingCharacters(in: .whitespacesAndNewlines)
-        let hits: [SinkYouTubeSearchHit]
+        let cleanArtist = isPlaceholderArtist(track.artist) ? "" : track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = track.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryQuery = cleanArtist.isEmpty ? cleanTitle : "\(cleanArtist) - \(cleanTitle)"
+
+        var hits: [SinkYouTubeSearchHit]
         do {
-            hits = try await searchYouTube(query: query, limit: 8)
+            hits = try await searchYouTube(query: primaryQuery, limit: 10)
         } catch {
             return unmatched(track: track, platform: platform, note: "Поиск YouTube временно недоступен")
+        }
+
+        var ranked = hits
+            .map { (hit: $0, score: scoreHit(track: track, hit: $0)) }
+            .sorted { $0.score > $1.score }
+
+        // If the primary query didn't yield a confident match (e.g. cluttered results for a
+        // common song name like "Атлантида"), try a targeted "Artist Title audio" search.
+        if (ranked.first?.score ?? 0) < 0.50 {
+            let secondaryQuery = cleanArtist.isEmpty ? "\(cleanTitle) audio" : "\(cleanArtist) \(cleanTitle) audio"
+            if let extraHits = try? await searchYouTube(query: secondaryQuery, limit: 8), !extraHits.isEmpty {
+                var seen = Set(hits.map(\.videoId))
+                for h in extraHits where !seen.contains(h.videoId) {
+                    seen.insert(h.videoId)
+                    hits.append(h)
+                }
+                ranked = hits
+                    .map { (hit: $0, score: scoreHit(track: track, hit: $0)) }
+                    .sorted { $0.score > $1.score }
+            }
         }
 
         guard !hits.isEmpty else {
             return unmatched(track: track, platform: platform, note: "На YouTube ничего не нашлось")
         }
 
-        let ranked = hits
-            .map { (hit: $0, score: scoreHit(track: track, hit: $0)) }
-            .sorted { $0.score > $1.score }
-
-        guard let top = ranked.first, top.score >= 0.35 else {
-            return unmatched(track: track, platform: platform, note: "Близкое видео на YouTube не найдено")
+        let minAcceptableScore = 0.48
+        guard let top = ranked.first, top.score >= minAcceptableScore else {
+            return unmatched(track: track, platform: platform, note: "Точное совпадение на YouTube не найдено")
         }
 
         // Prefer the highest-ranked candidate that actually permits embedded playback.
         var chosen = top.hit
         var inspectedDurationMs: Int?
-        for candidate in ranked.prefix(4) where candidate.score >= 0.35 {
+        for candidate in ranked.prefix(5) where candidate.score >= minAcceptableScore {
             if let inspected = await inspectYouTubeVideo(videoId: candidate.hit.videoId) {
                 if inspected.playableInEmbed {
                     chosen = candidate.hit
@@ -982,67 +1005,219 @@ enum SinkSourceFetchers {
         )
     }
 
-    private static func normalizeForMatch(_ s: String) -> String {
+    private static func isPlaceholderArtist(_ artist: String) -> Bool {
+        let lower = artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.isEmpty ||
+            lower == "youtube" ||
+            lower == "неизвестный артист" ||
+            lower == "unknown artist" ||
+            lower == "various artists"
+    }
+
+    private static func splitEmbeddedArtistAndTitle(title: String, artist: String) -> (artist: String, title: String) {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !isPlaceholderArtist(cleanArtist) && cleanTitle.range(of: #"[-–—]"#, options: .regularExpression) == nil {
+            return (cleanArtist, cleanTitle)
+        }
+        let separators = [" — ", " – ", " - ", "—", "–"]
+        for sep in separators {
+            if let range = cleanTitle.range(of: sep) {
+                let left = String(cleanTitle[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let right = String(cleanTitle[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !left.isEmpty && !right.isEmpty {
+                    return (left, right)
+                }
+            }
+        }
+        return (isPlaceholderArtist(cleanArtist) ? "" : cleanArtist, cleanTitle)
+    }
+
+    private static func normalizeForMatch(_ s: String, stripBrackets: Bool = true) -> String {
         var out = s.lowercased().decomposedStringWithCompatibilityMapping
         out = out.replacingOccurrences(of: #"[\u0300-\u036f]"#, with: "", options: .regularExpression)
-        out = out.replacingOccurrences(of: #"\(.*?\)|\[.*?\]"#, with: " ", options: .regularExpression)
+        out = out.replacingOccurrences(of: "ё", with: "е")
+        if stripBrackets {
+            let withoutBrackets = out.replacingOccurrences(of: #"\(.*?\)|\[.*?\]"#, with: " ", options: .regularExpression)
+            if !withoutBrackets.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                out = withoutBrackets
+            }
+        }
         out = out.replacingOccurrences(
-            of: #"\b(official|audio|video|lyrics|topic|hd|hq|mv|clip|remaster(?:ed)?|feat\.?|ft\.?)\b"#,
+            of: #"\b(official|audio|video|lyrics?|topic|hd|hq|4k|mv|clip|remaster(?:ed)?|feat\.?|ft\.?|prod\.?|клип|премьера|аудио|текст|слова)\b"#,
             with: " ",
             options: [.regularExpression, .caseInsensitive]
         )
-        out = out.replacingOccurrences(of: #"[^a-z0-9а-яёіїґ\s]"#, with: " ", options: [.regularExpression, .caseInsensitive])
+        out = out.replacingOccurrences(of: #"[^a-z0-9а-яіїґ\s]"#, with: " ", options: [.regularExpression, .caseInsensitive])
         out = out.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func tokenize(_ s: String) -> Set<String> {
-        Set(normalizeForMatch(s).split(separator: " ").map(String.init).filter { $0.count > 1 })
+        let words = normalizeForMatch(s).split(separator: " ").map(String.init)
+        let filtered = words.filter { $0.count > 1 }
+        return Set(filtered.isEmpty ? words : filtered)
     }
 
-    private static func jaccard(_ a: Set<String>, _ b: Set<String>) -> Double {
-        guard !a.isEmpty && !b.isEmpty else { return 0 }
-        let inter = a.intersection(b).count
-        let union = a.count + b.count - inter
-        return union > 0 ? Double(inter) / Double(union) : 0
+    /// Lightweight Cyrillic -> Latin transliteration so e.g. "Максим Свобода" also matches
+    /// "Maksim Svoboda" / "Maxim Svoboda" and "Кино" matches "Kino".
+    private static func transliterateCyrillic(_ s: String) -> String {
+        let map: [Character: String] = [
+            "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+            "ж": "zh", "з": "z", "и": "i", "й": "i", "к": "k", "л": "l", "м": "m",
+            "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+            "ф": "f", "х": "h", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+            "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+            "і": "i", "ї": "i", "ґ": "g",
+        ]
+        var out = ""
+        out.reserveCapacity(s.count)
+        for ch in s {
+            if let rep = map[ch] {
+                out.append(rep)
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    private static func containsWholePhrase(_ haystack: String, phrase: String) -> Bool {
+        guard !haystack.isEmpty, !phrase.isEmpty else { return false }
+        let paddedHay = " \(haystack) "
+        let paddedPhrase = " \(phrase) "
+        return paddedHay.contains(paddedPhrase)
     }
 
     private static func scoreHit(track: SinkSourceTrack, hit: SinkYouTubeSearchHit) -> Double {
         let titleN = normalizeForMatch(track.title)
         let hitTitleN = normalizeForMatch(hit.title)
-        let artistN = normalizeForMatch(track.artist)
+        let artistKnown = !isPlaceholderArtist(track.artist)
+        let artistN = artistKnown ? normalizeForMatch(track.artist) : ""
         let channelN = normalizeForMatch(hit.channel)
 
-        let titleScore = jaccard(tokenize(track.title), tokenize(hit.title))
-        let includesTitle = (!titleN.isEmpty && !hitTitleN.isEmpty && (hitTitleN.contains(titleN) || titleN.contains(hitTitleN))) ? 0.2 : 0.0
+        let trackTitleTokens = tokenize(track.title)
+        let hitTitleTokens = tokenize(hit.title)
+        let artistTokens = artistKnown ? tokenize(track.artist) : Set<String>()
+        let hitCorpusTokens = tokenize("\(hit.title) \(hit.channel)")
 
-        var artistScore = 0.0
-        let artistParts = artistN.components(separatedBy: CharacterSet(charactersIn: ",&/"))
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        for part in artistParts {
-            if hitTitleN.contains(part) || channelN.contains(part) {
-                artistScore = max(artistScore, 0.35)
+        // 1. Title Match (compute precision AFTER removing artist tokens from hit title so
+        //    canonical "Максим Свобода — Атлантида" scores 1.0 instead of getting penalized!).
+        let titleOverlap = trackTitleTokens.intersection(hitTitleTokens).count
+        let translitTrackTitleTokens = Set(trackTitleTokens.map(transliterateCyrillic))
+        let translitHitTitleTokens = Set(hitTitleTokens.map(transliterateCyrillic))
+        let translitTitleOverlap = translitTrackTitleTokens.intersection(translitHitTitleTokens).count
+        let effectiveTitleOverlap = max(titleOverlap, translitTitleOverlap)
+        let titleRecall = trackTitleTokens.isEmpty ? 0.0 : Double(effectiveTitleOverlap) / Double(trackTitleTokens.count)
+
+        let titleTranslit = transliterateCyrillic(titleN)
+        let hitTitleTranslit = transliterateCyrillic(hitTitleN)
+        let exactTitlePhrase = containsWholePhrase(hitTitleN, phrase: titleN)
+            || (!titleTranslit.isEmpty && containsWholePhrase(hitTitleTranslit, phrase: titleTranslit))
+
+        let translitArtistTokens = Set(artistTokens.map(transliterateCyrillic))
+        let hitTitleNonArtist = hitTitleTokens.subtracting(artistTokens)
+        let denomTokens = hitTitleNonArtist.isEmpty ? hitTitleTokens : hitTitleNonArtist
+        let translitDenomTokens = Set(denomTokens.map(transliterateCyrillic)).subtracting(translitArtistTokens)
+        let effectiveDenomCount = max(1, min(denomTokens.count, translitDenomTokens.isEmpty ? denomTokens.count : translitDenomTokens.count))
+        let denomOverlap = max(
+            trackTitleTokens.intersection(denomTokens).count,
+            translitTrackTitleTokens.intersection(translitDenomTokens.isEmpty ? translitHitTitleTokens : translitDenomTokens).count
+        )
+        let titlePrecision = denomTokens.isEmpty ? 0.0 : min(1.0, Double(denomOverlap) / Double(effectiveDenomCount))
+        let titleF1 = (titleRecall + titlePrecision) > 0
+            ? (2.0 * titleRecall * titlePrecision) / (titleRecall + titlePrecision)
+            : 0.0
+
+        // HARD GATE 1: Never match a different song by the same artist (e.g. zero title overlap).
+        if !trackTitleTokens.isEmpty && !exactTitlePhrase {
+            let minRecall = trackTitleTokens.count <= 2 ? 0.99 : 0.60
+            if titleRecall < minRecall {
+                return 0.0
             }
         }
-        if !artistN.isEmpty && jaccard(tokenize(track.artist), tokenize(hit.channel)) > 0.4 {
-            artistScore = max(artistScore, 0.4)
+
+        // 2. Artist Match (against BOTH hit title and channel, with transliteration fallback).
+        var artistScore = 0.0
+        if artistKnown && !artistN.isEmpty {
+            let artistParts = artistN.components(separatedBy: CharacterSet(charactersIn: ",&/"))
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            for part in artistParts {
+                let partTranslit = transliterateCyrillic(part)
+                if containsWholePhrase(hitTitleN, phrase: part) ||
+                    containsWholePhrase(channelN, phrase: part) ||
+                    (!partTranslit.isEmpty && (
+                        containsWholePhrase(hitTitleTranslit, phrase: partTranslit) ||
+                        containsWholePhrase(transliterateCyrillic(channelN), phrase: partTranslit)
+                    )) {
+                    artistScore = max(artistScore, 1.0)
+                }
+            }
+            if artistScore < 1.0 && !artistTokens.isEmpty {
+                let directOverlap = artistTokens.intersection(hitCorpusTokens).count
+                let directRecall = Double(directOverlap) / Double(artistTokens.count)
+                let translitCorpusTokens = Set(hitCorpusTokens.map(transliterateCyrillic))
+                let translitRecall = Double(translitArtistTokens.intersection(translitCorpusTokens).count)
+                    / Double(translitArtistTokens.count)
+                artistScore = max(artistScore, max(directRecall, translitRecall))
+            }
+
+            // HARD GATE 2: Never match a same-named song by a completely different artist
+            // (e.g. "Филипп Киркоров — Атлантида" when looking for "Максим Свобода — Атлантида").
+            let minArtistRecall = artistTokens.count <= 2 ? 0.50 : 0.45
+            if artistScore < minArtistRecall {
+                return 0.0
+            }
         }
 
+        // 3. Duration consistency (rejects full albums, 1-hour loops, Shorts, and wrong songs).
+        var durationBonus = 0.0
+        if let trackMs = track.durationMs, trackMs > 0,
+           let hitMs = parseLengthMs(hit.lengthText), hitMs > 0 {
+            let trackSec = Double(trackMs) / 1000.0
+            let hitSec = Double(hitMs) / 1000.0
+            let diff = abs(trackSec - hitSec)
+            if diff <= 10 {
+                durationBonus += 0.12
+            } else if diff <= 25 {
+                durationBonus += 0.06
+            } else if hitSec < 45 && trackSec >= 90 {
+                durationBonus -= 0.35
+            } else if diff > 180 {
+                durationBonus -= 0.40
+            } else if diff > 90 {
+                durationBonus -= 0.20
+            }
+        }
+
+        // 4. Version quality signals (prefer Topic / Official Audio; penalize covers/remixes/karaoke).
         var bonus = 0.0
         if hit.channel.range(of: #"\btopic\b"#, options: [.regularExpression, .caseInsensitive]) != nil {
-            bonus += 0.08
+            bonus += 0.10
         }
-        if hit.title.range(of: "official", options: .caseInsensitive) != nil ||
+        if hit.title.range(of: #"official\s+audio"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            bonus += 0.07
+        } else if hit.title.range(of: "official", options: .caseInsensitive) != nil ||
             hit.channel.range(of: "official", options: .caseInsensitive) != nil {
-            bonus += 0.05
+            bonus += 0.04
         }
-        if hit.title.range(of: #"karaoke|cover|nightcore|sped up|slowed|8d"#, options: [.regularExpression, .caseInsensitive]) != nil &&
-            track.title.range(of: #"karaoke|cover"#, options: [.regularExpression, .caseInsensitive]) == nil {
+
+        let junkPattern = #"karaoke|караоке|cover|кавер|минус(?:овка)?|nightcore|sped\s*up|slowed|8d|reverb|mashup|мешап|реакция|reaction|разбор|tutorial|lesson|full\s*album|весь\s*альбом|1\s*hour|10\s*hours|snippet|сниппет|тизер|teaser"#
+        if hit.title.range(of: junkPattern, options: [.regularExpression, .caseInsensitive]) != nil &&
+            track.title.range(of: junkPattern, options: [.regularExpression, .caseInsensitive]) == nil {
+            bonus -= 0.45
+        }
+
+        let altVersionPattern = #"\b(remix|ремикс|live|лайв|концерт|concert|acoustic|акустика|instrumental|инструментал)\b"#
+        if hit.title.range(of: altVersionPattern, options: [.regularExpression, .caseInsensitive]) != nil &&
+            track.title.range(of: altVersionPattern, options: [.regularExpression, .caseInsensitive]) == nil {
             bonus -= 0.25
         }
 
-        let raw = titleScore * 0.55 + includesTitle + artistScore + bonus
+        let titleComponent = (titleF1 * 0.42) + (exactTitlePhrase ? 0.14 : 0.0)
+        let artistComponent = artistKnown ? (artistScore * 0.34) : 0.22
+        let raw = titleComponent + artistComponent + durationBonus + bonus
         return max(0.0, min(0.99, raw))
     }
 

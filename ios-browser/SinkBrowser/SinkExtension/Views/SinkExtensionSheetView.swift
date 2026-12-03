@@ -11,7 +11,6 @@ struct SinkExtensionSheetView: View {
         case .player: return "Плеер"
         case .library: return "Медиатека"
         case .importLink: return "Импорт"
-        case .webApp: return "Веб"
         }
     }
 
@@ -80,10 +79,6 @@ struct SinkExtensionSheetView: View {
                             sink: sink,
                             currentTabMusicLink: coordinator.tabManager.currentTab.detectedMusicLink
                         )
-                    case .webApp:
-                        SinkWebEmbedView(sink: sink)
-                            .onAppear { sink.isWebEmbedVisible = true }
-                            .onDisappear { sink.isWebEmbedVisible = false }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -94,9 +89,6 @@ struct SinkExtensionSheetView: View {
                     Divider()
                     inSheetNowPlayingBar(track: track)
                 }
-            }
-            .onDisappear {
-                sink.isWebEmbedVisible = false
             }
             .background(SinkTheme.surfaceGrouped)
             .navigationBarTitleDisplayMode(.inline)
@@ -121,14 +113,9 @@ struct SinkExtensionSheetView: View {
                                 )
                             }
                             Button {
-                                coordinator.openSinkInBrowserTab()
-                            } label: {
-                                Label("Открыть Синк в отдельной вкладке", systemImage: "arrow.up.right.square")
-                            }
-                            Button {
                                 sink.reloadSinkWebView()
                             } label: {
-                                Label("Обновить Синк", systemImage: "arrow.clockwise")
+                                Label("Перезапустить плеер Синка", systemImage: "arrow.clockwise")
                             }
                             Button {
                                 sink.loadDemoPlaylist()

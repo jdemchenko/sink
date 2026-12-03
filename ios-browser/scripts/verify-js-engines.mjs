@@ -816,8 +816,9 @@ try {
     assert.equal(coldResult.player?.currentTrackId, 'cold-t1', 'Cold-start must keep restored track')
     assert.equal(coldResult.player?.isPlaying, true, 'Cold-start queued play() must start playing once SPA mounts')
     assert.ok(
-      coldResult.ytCalls.some((c) => c.op === 'loadVideoById' && c.id === 'ytCOLD11111'),
-      `Cold-start must call loadVideoById after delayed YT onReady (got: ${JSON.stringify(coldResult.ytCalls)})`,
+      coldResult.ytCalls.some((c) => c.op === 'ctor' && c.videoId === 'ytCOLD11111') &&
+        coldResult.ytCalls.some((c) => c.op === 'playVideo' || (c.op === 'loadVideoById' && c.id === 'ytCOLD11111')),
+      `Cold-start must construct ytCOLD11111 and start playback after delayed YT onReady (got: ${JSON.stringify(coldResult.ytCalls)})`,
     )
     assert.equal(
       coldResult.ytCalls.some((c) => c.op === 'pauseVideo'),
@@ -1138,6 +1139,136 @@ try {
     const localInstalled = await localAdPage.evaluate(() => Boolean(window.__sinkAdBlockerInstalled))
     await localAdPage.close()
     assert.equal(localInstalled, false, 'AdBlockerScript MUST NOT activate on 127.0.0.1 local Sink server')
+
+    // -----------------------------------------------------------------------
+    // Test 10: Cold-start Sink playback with empty localStorage (trackFallback),
+    // .sink-ios-embedded class, YT host fallback (youtube.com -> youtube-nocookie.com),
+    // and kickIframePlay clicking .ytp-large-play-button inside child YouTube iframe
+    // -----------------------------------------------------------------------
+    const fallbackColdPage = await browser.newPage()
+    await fallbackColdPage.route('https://www.youtube.com/iframe_api', (route) => route.abort())
+    await fallbackColdPage.route('https://www.youtube.com/embed/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html><body>
+          <video id="yt-cued" playsinline></video>
+          <button class="ytp-large-play-button" onclick="window.__bigPlayClicked = true">Play</button>
+          <script>
+            const v = document.getElementById('yt-cued');
+            Object.defineProperty(v, 'paused', { configurable: true, get: () => true });
+            Object.defineProperty(v, 'readyState', { configurable: true, get: () => 0 });
+            window.__bigPlayClicked = false;
+            window.addEventListener('message', (e) => {
+              if (e.data && e.data.__testQuery === 'bigPlay') {
+                window.parent.postMessage({ __testReply: 'bigPlay', clicked: window.__bigPlayClicked }, '*');
+              }
+            });
+          </script>
+        </body></html>`,
+      })
+    })
+    await fallbackColdPage.addInitScript(
+      ({ mediaSrc, bridgeSrc }) => {
+        window.__ytHosts = []
+        window.__ytInstances = []
+        window.webkit = {
+          messageHandlers: {
+            sinkExtensionBridge: { postMessage: () => {} },
+            sinkMediaBridge: { postMessage: () => {} },
+          },
+        }
+        if (window === window.top) {
+          window.YT = {
+            PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+            Player: class MockYT {
+              constructor(el, opts) {
+                window.__ytHosts.push(opts.host || '')
+                this.opts = opts
+                this.vid = opts.videoId
+                window.__ytInstances.push(this)
+                const iframe = document.createElement('iframe')
+                iframe.src = 'https://www.youtube.com/embed/' + opts.videoId
+                el.appendChild(iframe)
+                this._iframe = iframe
+                setTimeout(() => opts.events?.onReady?.({ target: this }), 20)
+              }
+              getIframe() { return this._iframe }
+              playVideo() { this.opts.events?.onStateChange?.({ data: 1 }) }
+              pauseVideo() { this.opts.events?.onStateChange?.({ data: 2 }) }
+              loadVideoById(id) { this.vid = id }
+              getCurrentTime() { return 0 }
+              getDuration() { return 180 }
+              seekTo() {}
+              destroy() { this._iframe?.remove() }
+            },
+          }
+        }
+        eval(mediaSrc)
+        if (window === window.top) {
+          eval(bridgeSrc)
+        }
+      },
+      { mediaSrc: mediaScript, bridgeSrc: sinkBridgeScript },
+    )
+    await fallbackColdPage.goto(`http://127.0.0.1:${port}/app/library`, { waitUntil: 'networkidle' })
+    const coldAudit = await fallbackColdPage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const hasEmbeddedClass = document.documentElement.classList.contains('sink-ios-embedded')
+      const fallbackTrack = {
+        id: 'cold-t1',
+        title: 'Cold Start Song',
+        artist: 'Embedded Artist',
+        durationSec: 215,
+        youtubeId: 'dQw4w9WgXcQ',
+        matchStatus: 'matched',
+      }
+      // Call playTrackById BEFORE any library sync — must inject fallbackTrack and play!
+      const ok = window.__sinkExtension.playTrackById('cold-t1', ['cold-t1'], fallbackTrack)
+      await wait(120)
+      const firstHost = window.__ytHosts[0] || ''
+
+      // Trigger kickIframePlay and query child YouTube iframe if .ytp-large-play-button was clicked
+      window.__sinkBrowserMediaGuard.kickIframePlay()
+      await wait(120)
+      const bigPlayClicked = await new Promise((resolve) => {
+        const handler = (ev) => {
+          if (ev.data && ev.data.__testReply === 'bigPlay') {
+            window.removeEventListener('message', handler)
+            resolve(Boolean(ev.data.clicked))
+          }
+        }
+        window.addEventListener('message', handler)
+        const iframe = document.querySelector('iframe')
+        iframe?.contentWindow?.postMessage({ __testQuery: 'bigPlay' }, '*')
+        setTimeout(() => resolve(false), 600)
+      })
+
+      // Trigger YouTube error 153 and verify automatic in-app fallback to youtube-nocookie.com
+      const firstInstance = window.__ytInstances[0]
+      firstInstance?.opts?.events?.onError?.({ data: 153 })
+      await wait(120)
+      const secondHost = window.__ytHosts[1] || ''
+      const snap = window.__sinkApp?.getState?.()
+
+      return {
+        hasEmbeddedClass,
+        ok,
+        firstHost,
+        secondHost,
+        bigPlayClicked,
+        currentTrackId: snap?.player?.currentTrackId,
+        hasTrackInLibrary: Boolean(snap?.library?.tracks?.['cold-t1']),
+      }
+    })
+    await fallbackColdPage.close()
+    assert.equal(coldAudit.hasEmbeddedClass, true, 'SinkBridgeScript MUST set sink-ios-embedded root class')
+    assert.equal(coldAudit.ok, true, 'Cold-start playTrackById with trackFallback MUST succeed even on empty localStorage')
+    assert.equal(coldAudit.hasTrackInLibrary, true, 'trackFallback MUST inject into React library state')
+    assert.equal(coldAudit.currentTrackId, 'cold-t1', 'Cold-start track MUST become currentTrackId')
+    assert.equal(coldAudit.firstHost, 'https://www.youtube.com', 'Primary YouTube embed host MUST be www.youtube.com')
+    assert.equal(coldAudit.secondHost, 'https://www.youtube-nocookie.com', 'Error 153 MUST trigger in-app fallback to youtube-nocookie.com')
+    assert.equal(coldAudit.bigPlayClicked, true, 'kickIframePlay MUST click .ytp-large-play-button inside child YouTube iframe')
   } finally {
     server.close()
   }

@@ -16,18 +16,56 @@ let apiLoading: Promise<void> | null = null
 function loadYoutubeApi(): Promise<void> {
   if (window.YT?.Player) return Promise.resolve()
   if (apiLoading) return apiLoading
-  apiLoading = new Promise((resolve) => {
+  apiLoading = new Promise((resolve, reject) => {
+    let settled = false
     const prev = window.onYouTubeIframeAPIReady
-    window.onYouTubeIframeAPIReady = () => {
-      prev?.()
+    const cleanup = () => {
+      window.clearTimeout(timer)
+    }
+    const finishOk = () => {
+      if (settled) return
+      settled = true
+      cleanup()
       resolve()
     }
-    const tag = document.createElement('script')
-    tag.src = 'https://www.youtube.com/iframe_api'
-    document.head.appendChild(tag)
+    const finishErr = (err: Error, tag?: HTMLScriptElement) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (tag && tag.parentNode) tag.parentNode.removeChild(tag)
+      apiLoading = null
+      reject(err)
+    }
+
+    window.onYouTubeIframeAPIReady = () => {
+      prev?.()
+      finishOk()
+    }
+
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src^="https://www.youtube.com/iframe_api"]',
+    )
+    const tag = existing ?? document.createElement('script')
+    const timer = window.setTimeout(() => {
+      if (window.YT?.Player) finishOk()
+      else finishErr(new Error('YouTube IFrame API timeout'), existing ? undefined : tag)
+    }, 8000)
+
+    if (!existing) {
+      tag.src = 'https://www.youtube.com/iframe_api'
+      tag.async = true
+      tag.onerror = () => finishErr(new Error('YouTube IFrame API load failed'), tag)
+      document.head.appendChild(tag)
+    } else if (window.YT?.Player) {
+      finishOk()
+    }
   })
   return apiLoading
 }
+
+const PRIMARY_EMBED_HOST = 'https://www.youtube.com'
+const FALLBACK_EMBED_HOST = 'https://www.youtube-nocookie.com'
+const COLD_START_KICK_DELAYS_MS = [350, 900, 1800, 3200]
 
 /**
  * Hidden/sheet YouTube IFrame controller.
@@ -57,6 +95,8 @@ export function YoutubePlayer() {
   const sawPlayingRef = useRef(false)
   const wantPlayRef = useRef(false)
   const resumeAttemptsRef = useRef(0)
+  const embedHostRef = useRef<string>(PRIMARY_EMBED_HOST)
+  const fallbackAttemptedVideoRef = useRef<string | null>(null)
   const skipFailuresRef = useRef(player.skipFailures)
   const skipNextRef = useRef(skipNext)
   const setPlayingRef = useRef(setPlaying)
@@ -85,6 +125,9 @@ export function YoutubePlayer() {
 
   useEffect(() => {
     mountedRef.current = true
+    // Pre-load YouTube IFrame API immediately on app mount so cold-start playback doesn't wait
+    // for script download when the user opens the player and taps Play.
+    void loadYoutubeApi().catch(() => {})
     return () => {
       mountedRef.current = false
       if (failureTimer.current) window.clearTimeout(failureTimer.current)
@@ -123,69 +166,131 @@ export function YoutubePlayer() {
       }
     }
 
-    function scheduleColdStartKick() {
+    function kickNativeIframePlayback() {
+      const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+      guard?.armTrackSwitchPlayback?.()
+      guard?.kickIframePlay?.()
+    }
+
+    function scheduleColdStartKick(attemptIdx = 0) {
       if (kickTimer.current) window.clearTimeout(kickTimer.current)
+      if (attemptIdx >= COLD_START_KICK_DELAYS_MS.length) return
+      const delay = COLD_START_KICK_DELAYS_MS[attemptIdx]!
       kickTimer.current = window.setTimeout(() => {
         kickTimer.current = null
-        if (!mountedRef.current || sawPlayingRef.current || !wantPlayRef.current || !readyRef.current) return
+        if (!mountedRef.current || sawPlayingRef.current || !wantPlayRef.current) return
         const p = playerRef.current
         if (!p) return
         try {
-          const st = typeof p.getPlayerState === 'function' ? p.getPlayerState() : -1
-          // -1 = unstarted, 2 = paused, 5 = cued: kick playVideo() on iOS cold-start or track-switch race.
-          if ((st === -1 || st === 2 || st === 5) && resumeAttemptsRef.current < 3) {
+          const st =
+            readyRef.current && typeof p.getPlayerState === 'function' ? p.getPlayerState() : -1
+          // -1 = unstarted, 2 = paused, 5 = cued: kick both IFrame API playVideo() and
+          // in-iframe media/button click (overcomes iOS mobile embed autoplay gate).
+          if (st === -1 || st === 2 || st === 5) {
             resumeAttemptsRef.current += 1
-            p.playVideo?.()
-            scheduleColdStartKick()
+            if (readyRef.current) {
+              p.playVideo?.()
+            }
+            kickNativeIframePlayback()
+            scheduleColdStartKick(attemptIdx + 1)
+          } else if (st === 3) {
+            // Buffering — re-check later in case it stalls back into paused/cued.
+            scheduleColdStartKick(attemptIdx + 1)
           }
         } catch {
-          /* ignore */
+          kickNativeIframePlayback()
+          scheduleColdStartKick(attemptIdx + 1)
         }
-      }, 450)
+      }, delay)
     }
 
     function armBotWallWatch() {
       clearBotWallTimer()
       sawPlayingRef.current = false
-      scheduleColdStartKick()
+      scheduleColdStartKick(0)
       // YouTube's "confirm you are not a bot" interstitial often never fires onError —
       // the iframe just sits paused. Treat "wanted play but never PLAYING" as a soft fail.
       botWallTimer.current = window.setTimeout(() => {
         if (!mountedRef.current || sawPlayingRef.current || !wantPlayRef.current) return
         reportEmbedErrorRef.current(
-          'YouTube на этом устройстве просит проверку (не бот / cookies) — это не библиотека Sink. Открой на YouTube или войди в Google здесь',
+          'Плеер не получил поток от YouTube — нажмите «Повтор» или переключите трек',
         )
       }, BOT_WALL_MS)
     }
 
+    function configureIframeAttributes(playerInstance: any) {
+      try {
+        const iframe = playerInstance?.getIframe?.() as HTMLIFrameElement | null | undefined
+        if (!iframe) return
+        iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen')
+        iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin')
+        iframe.setAttribute('playsinline', '1')
+      } catch {
+        /* ignore */
+      }
+    }
+
+    function destroyPlayerInstance() {
+      readyRef.current = false
+      videoIdRef.current = null
+      loadedTrackIdRef.current = null
+      try {
+        playerRef.current?.destroy?.()
+      } catch {
+        /* ignore */
+      }
+      playerRef.current = null
+    }
+
     async function ensurePlayer() {
       if (!hostRef.current || embedBlockedRef.current) return
-      await loadYoutubeApi()
+      try {
+        await loadYoutubeApi()
+      } catch {
+        if (!effectCancelled && mountedRef.current && wantPlayRef.current) {
+          handleEmbedFail()
+        }
+        return
+      }
       if (effectCancelled || !mountedRef.current) return
 
       if (!playerRef.current) {
         readyRef.current = false
         const initialVideoId = youtubeIdRef.current || undefined
+        const initialTrackId = initialVideoId ? trackIdRef.current : null
         const initialAutoplay = wantPlayRef.current ? 1 : 0
-        playerRef.current = new window.YT.Player(hostRef.current, {
+        // Record initial videoId immediately so onReady does not tear down an in-progress
+        // autoplay load with a redundant loadVideoById() call on cold start.
+        videoIdRef.current = initialVideoId ?? null
+        loadedTrackIdRef.current = initialTrackId
+        if (initialAutoplay === 1) {
+          kickNativeIframePlayback()
+        }
+
+        const instance = new window.YT.Player(hostRef.current, {
           width: '100%',
           height: '100%',
-          host: 'https://www.youtube-nocookie.com',
+          host: embedHostRef.current,
           videoId: initialVideoId,
           playerVars: {
             autoplay: initialAutoplay,
+            enablejsapi: 1,
             controls: 1,
             rel: 0,
             modestbranding: 1,
             playsinline: 1,
+            iv_load_policy: 3,
             origin: window.location.origin,
           },
           events: {
             onReady: () => {
+              if (playerRef.current !== instance) return
               readyRef.current = true
+              configureIframeAttributes(instance)
               syncPlayback()
             },
             onStateChange: (e: any) => {
+              if (playerRef.current !== instance) return
               const YT = window.YT?.PlayerState
               const playing = YT?.PLAYING ?? 1
               const paused = YT?.PAUSED ?? 2
@@ -215,13 +320,14 @@ export function YoutubePlayer() {
               }
 
               if (e.data === cued) {
-                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 3) {
+                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 5) {
                   resumeAttemptsRef.current += 1
                   try {
                     playerRef.current?.playVideo()
                   } catch {
                     /* ignore */
                   }
+                  kickNativeIframePlayback()
                 }
                 return
               }
@@ -229,13 +335,14 @@ export function YoutubePlayer() {
               if (e.data === paused) {
                 // loadVideoById often emits a transient PAUSED — don't drop isPlaying
                 // or the next track sits idle until the user hits play again.
-                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 3) {
+                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 5) {
                   resumeAttemptsRef.current += 1
                   try {
                     playerRef.current?.playVideo()
                   } catch {
                     /* ignore */
                   }
+                  kickNativeIframePlayback()
                   return
                 }
                 if (wantPlayRef.current && !sawPlayingRef.current) {
@@ -253,12 +360,36 @@ export function YoutubePlayer() {
                 skipNextRef.current({ autoAdvance: true })
               }
             },
-            onError: () => {
+            onError: (e: any) => {
+              if (playerRef.current !== instance) return
               clearBotWallTimer()
+              const code = Number(e?.data ?? 0)
+              const curVid = youtubeIdRef.current
+              // Automatic in-app embed host fallback (youtube.com <-> youtube-nocookie.com)
+              // before reporting failure — never forces leaving the app for YouTube.
+              if (
+                curVid &&
+                fallbackAttemptedVideoRef.current !== curVid &&
+                (code === 101 || code === 150 || code === 152 || code === 153 || code === 2)
+              ) {
+                fallbackAttemptedVideoRef.current = curVid
+                embedHostRef.current =
+                  embedHostRef.current === PRIMARY_EMBED_HOST
+                    ? FALLBACK_EMBED_HOST
+                    : PRIMARY_EMBED_HOST
+                destroyPlayerInstance()
+                void ensurePlayer()
+                return
+              }
               handleEmbedFail()
             },
           },
         })
+        playerRef.current = instance
+        configureIframeAttributes(instance)
+        if (initialAutoplay === 1) {
+          armBotWallWatch()
+        }
       } else {
         syncPlayback()
       }
@@ -275,12 +406,12 @@ export function YoutubePlayer() {
       if (trackSwitched) {
         videoIdRef.current = curYoutubeId
         loadedTrackIdRef.current = curTrackId
+        fallbackAttemptedVideoRef.current = null
         resumeAttemptsRef.current = 0
         sawPlayingRef.current = false
         try {
           if (shouldPlay) {
-            const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
-            guard?.armTrackSwitchPlayback?.()
+            kickNativeIframePlayback()
             p.loadVideoById(curYoutubeId)
             armBotWallWatch()
           } else {
@@ -294,6 +425,7 @@ export function YoutubePlayer() {
       }
       if (shouldPlay) {
         try {
+          kickNativeIframePlayback()
           p.playVideo()
           if (!sawPlayingRef.current) armBotWallWatch()
         } catch {
@@ -316,7 +448,7 @@ export function YoutubePlayer() {
       failureTimer.current = window.setTimeout(() => {
         if (!mountedRef.current) return
         reportEmbedErrorRef.current(
-          'Не удалось встроить видео YouTube на этом устройстве — не библиотека Sink',
+          'Не удалось запустить трек во встроенном плеере — нажмите «Повтор» или переключите трек',
         )
       }, delay)
     }

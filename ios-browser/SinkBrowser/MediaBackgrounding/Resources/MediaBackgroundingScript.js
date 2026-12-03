@@ -690,6 +690,33 @@
       return;
     }
 
+    if (cmd === 'kickIframePlay') {
+      armTrackSwitchPlayback();
+      enforceTrackSwitchMediaSession();
+      if (window !== window.top && isYouTubeHost()) {
+        const target = findPrimaryMediaElement();
+        if (target && target.paused && !target.ended && target.readyState >= 1) {
+          userHitPause.set(target, false);
+          wasPlaying.set(target, true);
+          resumeAttempts.set(target, 0);
+          safeCallOriginalPlay(target);
+        } else if (!target || target.paused) {
+          // On iOS Mobile Safari UA, YouTube embed can sit in CUED/UNSTARTED waiting for
+          // a click on the large play overlay before assigning <video>.src.
+          clickFirstVisibleButton([
+            '.ytp-large-play-button',
+            'button.ytp-large-play-button',
+            '.ytp-cued-thumbnail-overlay-image',
+            '.ytp-play-button[data-title-no-tooltip*="Play" i]',
+            '.ytp-play-button[aria-label*="Play" i]',
+            '.ytp-play-button[aria-label*="Воспроизвести" i]',
+          ]);
+        }
+      }
+      broadcastToChildFrames('kickIframePlay');
+      return;
+    }
+
     if (cmd === 'remoteTrackSwitch' && payload && (payload.direction === 'next' || payload.direction === 'prev')) {
       armTrackSwitchPlayback();
       tryTriggerTrackSwitchInCurrentDocument(payload.direction);
@@ -770,6 +797,7 @@
     resumeAfterBackground: () => handleCommand('resumeAfterBackground'),
     resumeAfterForeground: () => handleCommand('resumeAfterForeground'),
     armTrackSwitchPlayback: () => handleCommand('armTrackSwitchPlayback'),
+    kickIframePlay: () => handleCommand('kickIframePlay'),
     nextTrack: () => handleRemoteTrackSwitch('next'),
     prevTrack: () => handleRemoteTrackSwitch('prev'),
     updateMediaMetadata: (meta) => handleCommand('updateMediaMetadata', meta),

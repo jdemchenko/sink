@@ -732,7 +732,10 @@ final class SinkEmbeddedServer: @unchecked Sendable {
                 statusText: "OK",
                 contentType: "text/html; charset=utf-8",
                 body: html,
-                extraHeaders: ["Cache-Control": "no-cache"]
+                extraHeaders: [
+                    "Cache-Control": "no-cache",
+                    "Referrer-Policy": "strict-origin-when-cross-origin",
+                ]
             )
         }
 

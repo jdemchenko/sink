@@ -110,6 +110,14 @@
   transform: translateY(0);
 }
 
+/* Inside the iOS embedded background WKWebView, keep the YouTube iframe fully opaque
+   and unobstructed so WebKit never throttles cold-start video decoding or autoplay. */
+.sink-ios-embedded .yt-dock {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+
 .yt-dock__bar {
   display: flex;
   align-items: center;

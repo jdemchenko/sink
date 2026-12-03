@@ -9,6 +9,10 @@ struct SinkPlayerTabView: View {
     @State private var isScrubbing = false
     @State private var draftPosition: Double = 0
     @State private var isQueueSheetPresented = false
+    @State private var isLyricsSheetPresented = false
+    @State private var lyricsText: String?
+    @State private var lyricsLoading = false
+    @State private var lyricsTrackId: String?
 
     private var track: SinkTrack? { sink.currentTrack }
     private var knownDuration: Double { max(0, track?.durationSec ?? 0) }
@@ -164,7 +168,7 @@ struct SinkPlayerTabView: View {
                     }
                 }
 
-                // Queue & Video Dock controls
+                // Queue & Native Lyrics controls (100% embedded, zero WebView tab dependency)
                 HStack(spacing: 12) {
                     Button {
                         if sink.queuedTracks.isEmpty {
@@ -181,10 +185,10 @@ struct SinkPlayerTabView: View {
                     }
 
                     Button {
-                        sink.toggleVideoDock()
-                        sink.selectedTab = .webApp
+                        isLyricsSheetPresented = true
+                        loadLyricsForCurrentTrack()
                     } label: {
-                        Label(sink.player.videoOpen ? "Скрыть видео" : "Видео YouTube", systemImage: "play.rectangle")
+                        Label("Слова", systemImage: "text.quote")
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -256,11 +260,111 @@ struct SinkPlayerTabView: View {
         .onChange(of: sink.player.currentTrackId) { _ in
             isScrubbing = false
             draftPosition = 0
+            if isLyricsSheetPresented {
+                loadLyricsForCurrentTrack()
+            }
         }
         .sheet(isPresented: $isQueueSheetPresented) {
             queueSheetView
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $isLyricsSheetPresented) {
+            lyricsSheetView
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func loadLyricsForCurrentTrack() {
+        guard let current = track else {
+            lyricsText = nil
+            lyricsTrackId = nil
+            lyricsLoading = false
+            return
+        }
+        if lyricsTrackId == current.id && (lyricsLoading || lyricsText != nil) {
+            return
+        }
+        lyricsTrackId = current.id
+        lyricsText = nil
+        lyricsLoading = true
+        let trackId = current.id
+        let title = current.title
+        let artist = current.artist
+        let duration = current.durationSec > 0 ? Int(current.durationSec.rounded()) : nil
+        Task {
+            let result = await SinkLyricsService.lookup(
+                trackId: trackId,
+                title: title,
+                artist: artist,
+                durationSec: duration
+            )
+            await MainActor.run {
+                guard lyricsTrackId == trackId else { return }
+                lyricsText = result.lyrics
+                lyricsLoading = false
+            }
+        }
+    }
+
+    private var lyricsSheetView: some View {
+        NavigationStack {
+            Group {
+                if lyricsLoading {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("Ищем текст песни…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let text = lyricsText, !text.isEmpty {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if let current = track {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(current.title)
+                                        .font(.headline)
+                                    Text(current.artist)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Divider()
+                            }
+                            Text(text)
+                                .font(.body)
+                                .lineSpacing(5)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(20)
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "text.quote")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("Текст песни не найден")
+                            .font(.headline)
+                        Text("Проверили локальный кэш и базу LRCLIB для этого трека.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .navigationTitle("Слова")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Готово") {
+                        isLyricsSheetPresented = false
+                    }
+                }
+            }
         }
     }
 

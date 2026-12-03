@@ -35,31 +35,13 @@ struct SettingsView: View {
 
                 // MARK: - Sink Extension
                 Section {
-                    Toggle("Встроенный локальный сервер Синка", isOn: $settings.useEmbeddedSinkServer)
-                        .tint(SinkTheme.tealBright)
-                        .onChange(of: settings.useEmbeddedSinkServer) { _ in
-                            coordinator.sinkExtension.reloadSinkWebView()
-                        }
-
-                    if settings.useEmbeddedSinkServer {
-                        HStack {
-                            Text("Локальный адрес")
-                            Spacer()
-                            Text("127.0.0.1:\(coordinator.embeddedServer.port)")
-                                .font(.footnote.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        HStack {
-                            Text("Внешний сервер")
-                            Spacer()
-                            TextField("https://your-sink-host", text: $settings.sinkBaseURLString)
-                                .multilineTextAlignment(.trailing)
-                                .foregroundStyle(.secondary)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                                .keyboardType(.URL)
-                        }
+                    HStack {
+                        Label("Встроенный движок Синка", systemImage: "checkmark.seal.fill")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Text("127.0.0.1:\(coordinator.embeddedServer.port)")
+                            .font(.footnote.monospaced())
+                            .foregroundStyle(SinkTheme.tealBright)
                     }
                     Toggle("Кнопка «+ В Синк» в адресной строке", isOn: $settings.detectMusicLinksInOmnibar)
                         .tint(SinkTheme.tealBright)
@@ -68,7 +50,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Встроенное расширение Синк")
                 } footer: {
-                    Text("Веб-приложение, API импорта, поиск текстов (LRCLIB) и SQLite-база работают прямо внутри iOS-приложения без облачного сервера.")
+                    Text("Плеер, библиотека, импорт ссылок, тексты песен (LRCLIB) и SQLite-база работают полностью внутри iOS-приложения без внешних серверов.")
                 }
 
                 // MARK: - Privacy & Security

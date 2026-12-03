@@ -30,6 +30,8 @@ final class HTTPSUpgradePolicyTests: XCTestCase {
     func testBlocksLegacyGrokRemoteHostsForLocalMigration() {
         XCTAssertTrue(BrowserSettings.isBlockedLegacyRemoteHost("https://sink.apps.grok.bot"))
         XCTAssertTrue(BrowserSettings.isBlockedLegacyRemoteHost("https://foo.apps.grok.bot/app/library"))
+        XCTAssertTrue(BrowserSettings.isBlockedLegacyRemoteHost("https://sink.apps.cursor.sh"))
+        XCTAssertTrue(BrowserSettings.isBlockedLegacyRemoteHost("https://cursor.com/app"))
         XCTAssertFalse(BrowserSettings.isBlockedLegacyRemoteHost("http://127.0.0.1:17821"))
         XCTAssertFalse(BrowserSettings.isBlockedLegacyRemoteHost("https://my-sink.example.com"))
     }

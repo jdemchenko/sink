@@ -52,13 +52,8 @@ final class BrowserSettings: ObservableObject {
         didSet { defaults.set(backgroundResumeGuard250ms, forKey: Keys.backgroundResumeGuard250ms) }
     }
 
-    // MARK: - Sink Extension
-    @Published var useEmbeddedSinkServer: Bool {
-        didSet { defaults.set(useEmbeddedSinkServer, forKey: Keys.useEmbeddedSinkServer) }
-    }
-    @Published var sinkBaseURLString: String {
-        didSet { defaults.set(sinkBaseURLString, forKey: Keys.sinkBaseURLString) }
-    }
+    // MARK: - Sink Extension (strictly embedded local server — never hits remote Cursor/Grok hosts)
+    let useEmbeddedSinkServer: Bool = true
     @Published var detectMusicLinksInOmnibar: Bool {
         didSet { defaults.set(detectMusicLinksInOmnibar, forKey: Keys.detectMusicLinksInOmnibar) }
     }
@@ -97,22 +92,23 @@ final class BrowserSettings: ObservableObject {
     nonisolated static func isBlockedLegacyRemoteHost(_ raw: String) -> Bool {
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lower.isEmpty else { return false }
-        return lower.contains("sink.apps.grok.bot")
-            || lower.contains("apps.grok.bot")
-            || lower.contains(".grok.bot")
+        let blockedTokens = [
+            "sink.apps.grok.bot",
+            "apps.grok.bot",
+            ".grok.bot",
+            "apps.cursor.sh",
+            "cursor.sh",
+            "cursor.app",
+            "cursor.com",
+        ]
+        if let url = URL(string: lower), let host = url.host?.lowercased() {
+            return blockedTokens.contains { host == $0 || host.hasSuffix($0) || host.contains($0) }
+        }
+        return blockedTokens.contains { lower.contains($0) }
     }
 
     var sinkBaseURL: URL {
-        if useEmbeddedSinkServer {
-            return SinkEmbeddedServer.shared.baseURL
-        }
-        let trimmed = sinkBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !Self.isBlockedLegacyRemoteHost(trimmed),
-           let url = URL(string: trimmed),
-           url.scheme?.hasPrefix("http") == true {
-            return url
-        }
-        return SinkEmbeddedServer.shared.baseURL
+        SinkEmbeddedServer.shared.baseURL
     }
 
     var mediaScriptConfigDictionary: [String: Bool] {
@@ -154,23 +150,10 @@ final class BrowserSettings: ObservableObject {
         lockScreenNowPlayingEnabled = defaults.bool(forKey: Keys.lockScreenNowPlayingEnabled)
         backgroundResumeGuard250ms = defaults.bool(forKey: Keys.backgroundResumeGuard250ms)
 
-        let savedURL = defaults.string(forKey: Keys.sinkBaseURLString) ?? ""
-        let trimmedSavedURL = savedURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if Self.isBlockedLegacyRemoteHost(trimmedSavedURL) {
-            // Migrate legacy geo-blocked Grok Cloud App URL to built-in local server
-            useEmbeddedSinkServer = true
-            sinkBaseURLString = ""
-            defaults.set(true, forKey: Keys.useEmbeddedSinkServer)
-            defaults.set("", forKey: Keys.sinkBaseURLString)
-        } else if !defaults.bool(forKey: Keys.useEmbeddedSinkServer) && trimmedSavedURL.isEmpty {
-            // Never allow an empty external URL to bypass the embedded local server
-            useEmbeddedSinkServer = true
-            sinkBaseURLString = ""
-            defaults.set(true, forKey: Keys.useEmbeddedSinkServer)
-        } else {
-            useEmbeddedSinkServer = defaults.bool(forKey: Keys.useEmbeddedSinkServer)
-            sinkBaseURLString = trimmedSavedURL
-        }
+        // Always force embedded local mode and scrub any persisted legacy remote Sink URLs
+        // so upgraded installs can never hit Cursor/Grok cloud hosts.
+        defaults.set(true, forKey: Keys.useEmbeddedSinkServer)
+        defaults.removeObject(forKey: Keys.sinkBaseURLString)
         detectMusicLinksInOmnibar = defaults.bool(forKey: Keys.detectMusicLinksInOmnibar)
         showFloatingSinkMiniPlayer = defaults.bool(forKey: Keys.showFloatingSinkMiniPlayer)
         httpsFirstEnabled = defaults.bool(forKey: Keys.httpsFirstEnabled)

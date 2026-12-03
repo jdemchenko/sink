@@ -169,15 +169,17 @@ export function PlayerChrome({
           <div className="player-chrome__error" role="status">
             <span>{embedError}</span>
             <span className="player-chrome__error-actions">
-              {track?.youtubeId && (
-                <a
+              {canPlay && (
+                <button
+                  type="button"
                   className="player-chrome__error-btn"
-                  href={`https://www.youtube.com/watch?v=${track.youtubeId}`}
-                  target="_blank"
-                  rel="noreferrer"
+                  onClick={() => {
+                    onClearError()
+                    if (!isPlaying) onTogglePlay()
+                  }}
                 >
-                  Открыть на YouTube
-                </a>
+                  Повтор
+                </button>
               )}
               {queueCount > 1 && (
                 <button type="button" className="player-chrome__error-btn" onClick={onNext}>

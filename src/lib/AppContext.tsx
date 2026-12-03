@@ -773,7 +773,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         isPlaying: false,
         embedError:
           failures > EMBED_SKIP_CAP
-            ? `${message} · автопереход остановили после ${EMBED_SKIP_CAP} ошибок — нажми «Следующий» или открой на YouTube`
+            ? `${message} · автопереход остановили после ${EMBED_SKIP_CAP} ошибок — нажмите «Следующий» или «Повтор»`
             : message,
       }
     })
@@ -882,8 +882,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const w = window as unknown as Record<string, unknown>
     w.__sinkApp = {
       getState: () => ({ library: libraryRef.current, player: playerRef.current }),
-      playTrackById: (trackId: string, queueIds?: string[]) => {
-        const track = libraryRef.current.tracks[trackId]
+      playTrackById: (trackId: string, queueIds?: string[], trackFallback?: Track) => {
+        let track = libraryRef.current.tracks[trackId]
+        if (!track && trackFallback && trackFallback.id === trackId) {
+          const nextTracks = { ...libraryRef.current.tracks, [trackId]: trackFallback }
+          const nextLib: LibraryState = {
+            playlists: libraryRef.current.playlists,
+            tracks: nextTracks,
+          }
+          libraryRef.current = nextLib
+          bridgeActionsRef.current.replaceLibrary(nextLib)
+          track = trackFallback
+        }
         if (!track) return false
         bridgeActionsRef.current.playTrack(track, Array.isArray(queueIds) ? queueIds : undefined)
         return true

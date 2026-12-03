@@ -177,8 +177,18 @@
     }, delayMs);
   }
 
-  // Ensure the Sink SPA is always on an /app/* route so AppShell + YoutubePlayer are mounted.
+  // Ensure the Sink SPA is always on an /app/* route so AppShell + YoutubePlayer are mounted,
+  // and mark the document so `.yt-dock` stays compositor-active (opacity: 1) inside iOS WKWebView.
+  function markEmbeddedDocument() {
+    try {
+      if (document.documentElement) {
+        document.documentElement.classList.add('sink-ios-embedded');
+      }
+    } catch (_) {}
+  }
+
   function ensureAppShellRoute() {
+    markEmbeddedDocument();
     const path = window.location.pathname || '/';
     if (path === '/' || path === '/index.html') {
       try {
@@ -191,6 +201,12 @@
   function armMediaGuardForTrackSwitch() {
     if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.armTrackSwitchPlayback) {
       window.__sinkBrowserMediaGuard.armTrackSwitchPlayback();
+    }
+  }
+
+  function kickEmbeddedIframePlay() {
+    if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.kickIframePlay) {
+      window.__sinkBrowserMediaGuard.kickIframePlay();
     }
   }
 
@@ -270,12 +286,19 @@
 
     syncNow: () => emitSnapshot(true),
 
-    playTrackById: (trackId, queueIds) => {
+    playTrackById: (trackId, queueIds, trackFallback) => {
       if (!trackId) return false;
       ensureAppShellRoute();
       armMediaGuardForTrackSwitch();
       return runOrQueue((app) => {
-        const ok = app.playTrackById(trackId, Array.isArray(queueIds) ? queueIds : undefined);
+        const ok = app.playTrackById(
+          trackId,
+          Array.isArray(queueIds) ? queueIds : undefined,
+          trackFallback && typeof trackFallback === 'object' ? trackFallback : undefined
+        );
+        if (ok) {
+          window.setTimeout(kickEmbeddedIframePlay, 220);
+        }
         return ok;
       });
     },
@@ -310,6 +333,9 @@
       armMediaGuardForTrackSwitch();
       if (window.__sinkApp) {
         const ok = window.__sinkApp.play();
+        if (ok) {
+          window.setTimeout(kickEmbeddedIframePlay, 220);
+        }
         scheduleEmit(40);
         return ok;
       }
@@ -317,14 +343,21 @@
         const playing = inferDomPlayingState();
         if (playing === false) {
           const clicked = clickSelector('.btn--play');
-          if (clicked) return true;
+          if (clicked) {
+            window.setTimeout(kickEmbeddedIframePlay, 220);
+            return true;
+          }
         }
         if (window.__sinkBrowserMediaGuard) {
           window.__sinkBrowserMediaGuard.userPlay();
         }
         return true;
       }
-      return runOrQueue((app) => app.play());
+      return runOrQueue((app) => {
+        const ok = app.play();
+        if (ok) window.setTimeout(kickEmbeddedIframePlay, 220);
+        return ok;
+      });
     },
 
     pause: () => {

@@ -147,8 +147,9 @@ final class AppCoordinator: ObservableObject {
             tabManager.currentTab.captureSnapshot()
             mediaEngine.handleDidEnterBackground(settings: settings, webViews: allWebViewsIncludingSink)
         case .active:
-            // Re-ensure local loopback HTTP listener is alive after iOS background suspension.
+            // Re-ensure local loopback HTTP listener & embedded Sink WebView are alive after iOS suspension.
             embeddedServer.ensureRunning()
+            sinkExtension.ensureEmbeddedWebViewHealthy()
             // Never call AVAudioSession.setActive(true) on unlock — that steals audio focus from WebKit GPU.
             // Instead guard against any spurious WebKit pause during the lock -> unlock transition.
             mediaEngine.handleDidBecomeActive(settings: settings, webViews: allWebViewsIncludingSink)
@@ -188,11 +189,6 @@ final class AppCoordinator: ObservableObject {
         Task {
             await sinkExtension.importURL(urlString)
         }
-    }
-
-    func openSinkInBrowserTab() {
-        isSinkExtensionPresented = false
-        tabManager.createTab(url: settings.sinkBaseURL, isPrivate: false, select: true)
     }
 
     func openBookmarks() {
@@ -282,6 +278,8 @@ final class AppCoordinator: ObservableObject {
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor in
+                // Re-hydrate embedded Sink SPA from on-device SQLite right after wiping WebKit storage.
+                self?.sinkExtension.ensureEmbeddedWebViewHealthy(forceReload: true)
                 self?.showToast("Кэш и cookies очищены")
             }
         }

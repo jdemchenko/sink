@@ -3,16 +3,16 @@ import UIKit
 import WebKit
 
 /// First-class built-in Синк browser extension engine.
-/// Owns a persistent background WKWebView running the local embedded Sink SPA (`http://127.0.0.1:<port>/app/library`)
-/// so audio continues seamlessly while browsing other tabs, bridges library/player state into native
-/// SwiftUI chrome, and supports one-tap import from any open browser tab without external cloud hosting.
+/// Owns a persistent background WKWebView strictly locked to the on-device embedded Sink SPA
+/// (`http://127.0.0.1:<port>/app/library`) so audio continues seamlessly while browsing other tabs,
+/// bridges library/player state into native SwiftUI chrome, and runs import, lyrics, and SQLite
+/// storage 100% in-process without any external Cursor/Grok cloud server.
 @MainActor
 final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessageHandler {
     enum ExtensionTab: String, CaseIterable, Identifiable {
         case player = "Плеер"
         case library = "Медиатека"
         case importLink = "Импорт"
-        case webApp = "Веб-Синк"
 
         var id: String { rawValue }
         var icon: String {
@@ -20,7 +20,6 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             case .player: return "waveform.circle.fill"
             case .library: return "music.note.list"
             case .importLink: return "link.badge.plus"
-            case .webApp: return "globe"
             }
         }
     }
@@ -33,8 +32,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     @Published var importError: String?
     @Published var isLoaded: Bool = false
     @Published var isAppReady: Bool = false
-    @Published var isWebEmbedVisible: Bool = false
-    @Published var connectionStatus: String = "Готов к работе"
+    @Published var connectionStatus: String = "Встроенный Синк готов"
     @Published private(set) var sinkWebView: WKWebView?
 
     var onOpenExternalURLInTab: ((URL) -> Void)?
@@ -49,14 +47,10 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     private var optimisticPlayerGuardUntil: Date = .distantPast
     private var optimisticExpectedTrackId: String?
     private var fallbackFlushTask: Task<Void, Never>?
-    /// Dedicated URLSession with system proxies disabled so loopback (`127.0.0.1`) requests
-    /// are never intercepted by a device HTTP/PAC proxy and rejected with 403 Forbidden.
-    private let directLocalSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.connectionProxyDictionary = [:]
-        config.timeoutIntervalForRequest = 30
-        return URLSession(configuration: config)
-    }()
+    private var navigationRetryCount: Int = 0
+    private var lastSyncedLibrarySignature: String = ""
+
+    private static let cachedPlayerStateKey = "sink.native.lastPlayerSnapshot.v1"
 
     var currentTrack: SinkTrack? {
         guard let id = player.currentTrackId else { return nil }
@@ -72,7 +66,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     private var initialAppURL: URL {
-        settings.sinkBaseURL.appendingPathComponent("app/library")
+        SinkEmbeddedServer.shared.baseURL.appendingPathComponent("app/library")
     }
 
     init(
@@ -85,7 +79,28 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         self.nowPlayingBridge = nowPlayingBridge
         self.bridgeScriptSource = Self.loadBridgeScript()
         super.init()
+        restoreCachedPlayerSnapshot()
         hydrateLibraryFromEmbeddedStore()
+    }
+
+    private func restoreCachedPlayerSnapshot() {
+        guard let data = UserDefaults.standard.data(forKey: Self.cachedPlayerStateKey),
+              var decoded = try? JSONDecoder().decode(SinkPlayerState.self, from: data)
+        else { return }
+        decoded.isPlaying = false
+        decoded.shuffle = false
+        decoded.embedError = nil
+        player = decoded
+    }
+
+    private func persistCachedPlayerSnapshot(_ state: SinkPlayerState) {
+        var snapshot = state
+        snapshot.isPlaying = false
+        snapshot.shuffle = false
+        snapshot.embedError = nil
+        if let encoded = try? JSONEncoder().encode(snapshot) {
+            UserDefaults.standard.set(encoded, forKey: Self.cachedPlayerStateKey)
+        }
     }
 
     private func hydrateLibraryFromEmbeddedStore() {
@@ -97,15 +112,42 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 if self.library.playlists.isEmpty && self.library.tracks.isEmpty {
                     self.library = stored
                 }
+                // Drop stale cached trackId if that track no longer exists in SQLite
+                if let cid = self.player.currentTrackId, stored.tracks[cid] == nil {
+                    self.player.currentTrackId = nil
+                    self.player.queue = []
+                    self.player.orderedQueue = []
+                }
+                if self.isAppReady {
+                    self.syncCurrentLibraryIfNeeded()
+                }
             }
         }
     }
 
     func ensureSinkWebViewLoaded() -> WKWebView {
-        if settings.useEmbeddedSinkServer {
-            SinkEmbeddedServer.shared.ensureRunning()
+        SinkEmbeddedServer.shared.ensureRunning()
+        if let sinkWebView {
+            let expectedPort = Int(SinkEmbeddedServer.shared.port)
+            if let currentURL = sinkWebView.url,
+               let host = currentURL.host?.lowercased(),
+               (host == "127.0.0.1" || host == "localhost"),
+               currentURL.port == expectedPort {
+                return sinkWebView
+            }
+            if sinkWebView.url == nil && sinkWebView.isLoading {
+                return sinkWebView
+            }
+            // Existing WebView drifted to a dead port or non-loopback URL: reload embedded SPA.
+            isWebViewPageReady = false
+            isAppReady = false
+            lastSyncedLibrarySignature = ""
+            fallbackFlushTask?.cancel()
+            sinkWebView.load(URLRequest(url: initialAppURL))
+            connectionStatus = "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
+            return sinkWebView
         }
-        if let sinkWebView { return sinkWebView }
+
         let wv = factory.makeSinkExtensionWebView(
             settings: settings,
             sinkMessageHandler: self,
@@ -118,44 +160,84 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
 
         self.isWebViewPageReady = false
         self.isAppReady = false
+        self.navigationRetryCount = 0
+        self.lastSyncedLibrarySignature = ""
         self.fallbackFlushTask?.cancel()
         self.sinkWebView = wv
-        let appURL = initialAppURL
-        wv.load(URLRequest(url: appURL))
-        connectionStatus = settings.useEmbeddedSinkServer
-            ? "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
-            : "Подключение к \(appURL.host ?? "Синку")…"
+        wv.load(URLRequest(url: initialAppURL))
+        connectionStatus = "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
         return wv
     }
 
-    func reloadSinkWebView() {
-        if settings.useEmbeddedSinkServer {
-            SinkEmbeddedServer.shared.ensureRunning()
+    /// Verifies that the local loopback server is running and the embedded Sink WebView is still
+    /// pointed at the active port (e.g. after returning from background or clearing website data).
+    func ensureEmbeddedWebViewHealthy(forceReload: Bool = false) {
+        SinkEmbeddedServer.shared.ensureRunning()
+        if forceReload {
+            reloadSinkWebView()
+            return
         }
+        guard let wv = sinkWebView else {
+            _ = ensureSinkWebViewLoaded()
+            return
+        }
+        let expectedPort = Int(SinkEmbeddedServer.shared.port)
+        let urlMatches = wv.url?.port == expectedPort
+            && Self.isLoopbackHost(wv.url?.host)
+        if !urlMatches || (!isAppReady && !wv.isLoading) {
+            reloadSinkWebView()
+        }
+    }
+
+    func reloadSinkWebView() {
+        SinkEmbeddedServer.shared.ensureRunning()
         isWebViewPageReady = false
         isAppReady = false
+        navigationRetryCount = 0
+        lastSyncedLibrarySignature = ""
         fallbackFlushTask?.cancel()
         let wv = ensureSinkWebViewLoaded()
-        let appURL = initialAppURL
-        wv.load(URLRequest(url: appURL))
-        connectionStatus = settings.useEmbeddedSinkServer
-            ? "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
-            : "Подключение к \(appURL.host ?? "Синку")…"
+        wv.load(URLRequest(url: initialAppURL))
+        connectionStatus = "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
     }
 
     fileprivate func markWebViewNavigationFinished() {
         isWebViewPageReady = true
+        navigationRetryCount = 0
         if isAppReady {
             flushPendingCommands()
             return
         }
         // Wait for `sinkAppReady` from React so queued cold-start commands run directly against
-        // `window.__sinkApp`. Keep a 2.5s safety fallback for legacy external servers without it.
+        // `window.__sinkApp`. Keep a 2.5s safety fallback if the event was missed.
         fallbackFlushTask?.cancel()
         fallbackFlushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard let self, !Task.isCancelled, !self.isAppReady else { return }
             self.flushPendingCommands(allowBeforeAppReady: true)
+        }
+    }
+
+    fileprivate func handleWebViewNavigationFailure(error: Error) {
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return
+        }
+        guard navigationRetryCount < 3 else {
+            connectionStatus = "Ошибка локального сервера — нажмите «Обновить Синк»"
+            return
+        }
+        navigationRetryCount += 1
+        let attempt = navigationRetryCount
+        connectionStatus = "Перезапуск встроенного Синка…"
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(attempt) * 350_000_000)
+            guard let self else { return }
+            SinkEmbeddedServer.shared.ensureRunning()
+            self.isWebViewPageReady = false
+            self.isAppReady = false
+            self.lastSyncedLibrarySignature = ""
+            self.sinkWebView?.load(URLRequest(url: self.initialAppURL))
         }
     }
 
@@ -171,9 +253,9 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         }
     }
 
-    // MARK: - Playback Controls (Native Chrome → Sink SPA)
+    // MARK: - Playback Controls (Native Chrome → Embedded Sink SPA)
 
-    private func firstPlayableTrackAndPlaylist() -> (SinkTrack, SinkPlaylist?)? {
+    func firstPlayableTrackAndPlaylist() -> (SinkTrack, SinkPlaylist?)? {
         for playlist in library.playlists {
             if let track = library.tracks(for: playlist).first(where: { $0.isPlayable }) {
                 return (track, playlist)
@@ -186,41 +268,58 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func togglePlay() {
-        if currentTrack == nil || currentTrack?.isPlayable != true {
-            if let (firstTrack, firstPlaylist) = firstPlayableTrackAndPlaylist() {
-                playTrack(firstTrack, in: firstPlaylist)
-                return
+        if let cur = currentTrack, cur.isPlayable {
+            let targetPlaying = !player.isPlaying
+            player.isPlaying = targetPlaying
+            player.embedError = nil
+            optimisticExpectedTrackId = cur.id
+            optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
+            syncCurrentLibraryIfNeeded()
+            if targetPlaying {
+                // On cold start, always send playTrackById(cur.id, queue, cur) rather than bare play()
+                // so the SPA plays even if its localStorage was cleared or hasn't hydrated player state yet.
+                let queue = player.orderedQueue.isEmpty ? (player.queue.isEmpty ? [cur.id] : player.queue) : player.orderedQueue
+                sendPlayTrackCommand(track: cur, queue: queue)
+            } else {
+                evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
             }
+            return
         }
-        let targetPlaying = !player.isPlaying
-        player.isPlaying = targetPlaying
-        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.6)
-        syncCurrentLibraryIfNeeded()
-        // Use explicit play() / pause() instead of ambiguous togglePlay() so cold-start
-        // queued commands never accidentally invert state against an unhydrated SPA.
-        if targetPlaying {
-            evalSink("window.__sinkExtension && window.__sinkExtension.play();")
-        } else {
-            evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
+        if let (firstTrack, firstPlaylist) = firstPlayableTrackAndPlaylist() {
+            playTrack(firstTrack, in: firstPlaylist)
         }
     }
 
     func play() {
-        if currentTrack == nil || currentTrack?.isPlayable != true {
-            if let (firstTrack, firstPlaylist) = firstPlayableTrackAndPlaylist() {
-                playTrack(firstTrack, in: firstPlaylist)
-                return
-            }
+        if let cur = currentTrack, cur.isPlayable {
+            player.isPlaying = true
+            player.embedError = nil
+            optimisticExpectedTrackId = cur.id
+            optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
+            syncCurrentLibraryIfNeeded()
+            let queue = player.orderedQueue.isEmpty ? (player.queue.isEmpty ? [cur.id] : player.queue) : player.orderedQueue
+            sendPlayTrackCommand(track: cur, queue: queue)
+            return
         }
-        player.isPlaying = true
-        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.6)
-        syncCurrentLibraryIfNeeded()
-        evalSink("window.__sinkExtension && window.__sinkExtension.play();")
+        if let (firstTrack, firstPlaylist) = firstPlayableTrackAndPlaylist() {
+            playTrack(firstTrack, in: firstPlaylist)
+        }
     }
 
     func pause() {
         player.isPlaying = false
-        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.6)
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(1.2)
+        evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
+    }
+
+    func stopAndClearActiveTrack() {
+        player.isPlaying = false
+        player.currentTrackId = nil
+        player.positionSec = 0
+        player.embedError = nil
+        optimisticExpectedTrackId = nil
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(1.2)
+        persistCachedPlayerSnapshot(player)
         evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
     }
 
@@ -292,7 +391,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 player.isPlaying = true
                 player.embedError = nil
                 optimisticExpectedTrackId = nextId
-                optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
+                optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
+                persistCachedPlayerSnapshot(player)
             }
         }
         syncCurrentLibraryIfNeeded()
@@ -322,7 +422,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             player.isPlaying = true
             player.embedError = nil
             optimisticExpectedTrackId = prevId
-            optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
+            optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
+            persistCachedPlayerSnapshot(player)
         }
         syncCurrentLibraryIfNeeded()
         evalSink("window.__sinkExtension && window.__sinkExtension.prevTrack();")
@@ -338,11 +439,6 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         evalSink("window.__sinkExtension && window.__sinkExtension.toggleRepeat();")
     }
 
-    func toggleVideoDock() {
-        player.videoOpen.toggle()
-        evalSink("window.__sinkExtension && window.__sinkExtension.toggleVideoDock();")
-    }
-
     func clearEmbedError() {
         player.embedError = nil
         evalSink("window.__sinkExtension && window.__sinkExtension.clearEmbedError();")
@@ -351,9 +447,12 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     func retryCurrentTrack() {
         guard let track = currentTrack else { return }
         clearEmbedError()
+        player.isPlaying = true
+        optimisticExpectedTrackId = track.id
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(3.0)
+        syncCurrentLibraryIfNeeded()
         let queueIds = player.orderedQueue.isEmpty ? player.queue : player.orderedQueue
-        let args = Self.encodeJSValue([track.id, queueIds.isEmpty ? [track.id] : queueIds])
-        evalSink("window.__sinkExtension && window.__sinkExtension.playTrackById(\(args)[0], \(args)[1]);")
+        sendPlayTrackCommand(track: track, queue: queueIds.isEmpty ? [track.id] : queueIds)
     }
 
     func seek(to seconds: Double) {
@@ -385,11 +484,11 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         player.isPlaying = track.isPlayable
         player.embedError = track.isPlayable ? nil : "Для этого трека нет видео на YouTube"
         optimisticExpectedTrackId = track.id
-        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
+        persistCachedPlayerSnapshot(player)
 
         syncCurrentLibraryIfNeeded()
-        let args = Self.encodeJSValue([track.id, queue])
-        evalSink("window.__sinkExtension && window.__sinkExtension.playTrackById(\(args)[0], \(args)[1]);")
+        sendPlayTrackCommand(track: track, queue: queue)
     }
 
     func playTrackFromQueue(_ track: SinkTrack) {
@@ -401,26 +500,41 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         player.isPlaying = true
         player.embedError = nil
         optimisticExpectedTrackId = track.id
-        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
+        persistCachedPlayerSnapshot(player)
 
         syncCurrentLibraryIfNeeded()
-        let args = Self.encodeJSValue([track.id, queueIds])
-        evalSink("window.__sinkExtension && window.__sinkExtension.playTrackById(\(args)[0], \(args)[1]);")
+        sendPlayTrackCommand(track: track, queue: queueIds)
     }
 
     func shufflePlaylist(_ playlist: SinkPlaylist) {
         player.shuffle = true
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
         syncCurrentLibraryIfNeeded()
         let args = Self.encodeJSArray([playlist.id])
         evalSink("window.__sinkExtension && window.__sinkExtension.shufflePlaylist(\(args)[0], true);")
     }
 
+    private func sendPlayTrackCommand(track: SinkTrack, queue: [String]) {
+        let trackJSON: String
+        if let data = try? JSONEncoder().encode(track),
+           let str = String(data: data, encoding: .utf8) {
+            trackJSON = str
+        } else {
+            trackJSON = "null"
+        }
+        let args = Self.encodeJSValue([track.id, queue])
+        evalSink("window.__sinkExtension && window.__sinkExtension.playTrackById(\(args)[0], \(args)[1], \(trackJSON));")
+    }
+
     private func syncCurrentLibraryIfNeeded() {
-        guard !isAppReady,
-              !library.tracks.isEmpty,
-              let encoded = try? JSONEncoder().encode(library),
+        guard !library.tracks.isEmpty else { return }
+        let sig = "\(library.playlists.count):\(library.tracks.count):\(library.playlists.first?.id ?? "")"
+        guard !isAppReady || sig != lastSyncedLibrarySignature else { return }
+        guard let encoded = try? JSONEncoder().encode(library),
               let jsonString = String(data: encoded, encoding: .utf8)
         else { return }
+        lastSyncedLibrarySignature = sig
         let escaped = Self.encodeJSArray([jsonString])
         evalSink("window.__sinkExtension && window.__sinkExtension.syncLibraryJSON(\(escaped)[0]);")
     }
@@ -429,7 +543,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         evalSink("window.__sinkExtension && window.__sinkExtension.loadDemoLibrary();")
     }
 
-    // MARK: - Progressive URL Import (Spotify / Yandex Music / YouTube → Sink API + SPA)
+    // MARK: - Progressive URL Import (100% in-process — never hits external cloud Sink servers)
 
     func importURL(_ urlString: String, customPlaylistName: String = "") async {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -442,41 +556,15 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         importError = nil
         activeImportJob = nil
 
-        if settings.useEmbeddedSinkServer {
-            SinkEmbeddedServer.shared.ensureRunning()
-        }
+        SinkEmbeddedServer.shared.ensureRunning()
         _ = ensureSinkWebViewLoaded()
 
-        var useLocalEngine = settings.useEmbeddedSinkServer || Self.isLoopbackURL(settings.sinkBaseURL)
-
         do {
-            var job: SinkImportJob
-            if useLocalEngine {
-                let publicJob = try await SinkImportEngine.shared.startImport(
-                    url: trimmed,
-                    playlistName: customPlaylistName
-                )
-                job = SinkImportJob(from: publicJob)
-            } else {
-                do {
-                    job = try await startImportAPI(url: trimmed, playlistName: customPlaylistName)
-                } catch let nsErr as NSError where nsErr.code == 403 {
-                    // External host returned 403 (e.g. geo-block on legacy cloud server):
-                    // transparently switch to the built-in local engine so guest use never 403s.
-                    settings.useEmbeddedSinkServer = true
-                    if BrowserSettings.isBlockedLegacyRemoteHost(settings.sinkBaseURLString) {
-                        settings.sinkBaseURLString = ""
-                    }
-                    SinkEmbeddedServer.shared.ensureRunning()
-                    reloadSinkWebView()
-                    useLocalEngine = true
-                    let publicJob = try await SinkImportEngine.shared.startImport(
-                        url: trimmed,
-                        playlistName: customPlaylistName
-                    )
-                    job = SinkImportJob(from: publicJob)
-                }
-            }
+            let publicJob = try await SinkImportEngine.shared.startImport(
+                url: trimmed,
+                playlistName: customPlaylistName
+            )
+            var job = SinkImportJob(from: publicJob)
 
             activeImportJob = job
             mergeImportJobIntoLocalLibrary(job)
@@ -484,12 +572,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
 
             while job.status == "queued" || job.status == "running" {
                 try await Task.sleep(nanoseconds: 150_000_000)
-                if useLocalEngine {
-                    let stepped = try await SinkImportEngine.shared.stepImport(jobId: job.id)
-                    job = SinkImportJob(from: stepped)
-                } else {
-                    job = try await stepImportAPI(jobId: job.id)
-                }
+                let stepped = try await SinkImportEngine.shared.stepImport(jobId: job.id)
+                job = SinkImportJob(from: stepped)
                 activeImportJob = job
                 mergeImportJobIntoLocalLibrary(job)
                 await persistLibraryToEmbeddedStoreAndSPA()
@@ -505,8 +589,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         isImporting = false
     }
 
-    private static func isLoopbackURL(_ url: URL) -> Bool {
-        let host = (url.host ?? "").lowercased()
+    nonisolated static func isLoopbackHost(_ rawHost: String?) -> Bool {
+        let host = (rawHost ?? "").lowercased()
         return host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 
@@ -515,60 +599,11 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
               let jsonString = String(data: encoded, encoding: .utf8)
         else { return }
 
-        if settings.useEmbeddedSinkServer {
-            await SinkSQLiteStore.shared.saveLibraryData(encoded)
-        }
+        await SinkSQLiteStore.shared.saveLibraryData(encoded)
+        lastSyncedLibrarySignature = "\(library.playlists.count):\(library.tracks.count):\(library.playlists.first?.id ?? "")"
 
         let escaped = Self.encodeJSArray([jsonString])
         evalSink("window.__sinkExtension && window.__sinkExtension.syncLibraryJSON(\(escaped)[0]);")
-    }
-
-    private func startImportAPI(url: String, playlistName: String) async throws -> SinkImportJob {
-        let endpoint = settings.sinkBaseURL.appendingPathComponent("api/import/url")
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "url": url,
-            "playlistName": playlistName,
-        ])
-
-        let session = Self.isLoopbackURL(endpoint) ? directLocalSession : URLSession.shared
-        let (data, response) = try await session.data(for: request)
-        return try decodeImportResponse(data: data, response: response)
-    }
-
-    private func stepImportAPI(jobId: String) async throws -> SinkImportJob {
-        let endpoint = settings.sinkBaseURL.appendingPathComponent("api/import/jobs/\(jobId)/step")
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        let session = Self.isLoopbackURL(endpoint) ? directLocalSession : URLSession.shared
-        let (data, response) = try await session.data(for: request)
-        return try decodeImportResponse(data: data, response: response)
-    }
-
-    private func decodeImportResponse(data: Data, response: URLResponse) throws -> SinkImportJob {
-        struct Envelope: Decodable {
-            let ok: Bool?
-            let job: SinkImportJob?
-            let error: String?
-        }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if let decoded = try? JSONDecoder().decode(Envelope.self, from: data) {
-            if let job = decoded.job, decoded.ok != false {
-                return job
-            }
-            throw NSError(
-                domain: "SinkImport",
-                code: status,
-                userInfo: [NSLocalizedDescriptionKey: decoded.error ?? "Сервер Синка вернул ошибку (\(status))"]
-            )
-        }
-        throw NSError(
-            domain: "SinkImport",
-            code: status,
-            userInfo: [NSLocalizedDescriptionKey: "Сервер Синка вернул неожиданный ответ (\(status))"]
-        )
     }
 
     private func mergeImportJobIntoLocalLibrary(_ job: SinkImportJob) {
@@ -649,6 +684,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 self.isWebViewPageReady = true
                 self.isAppReady = true
                 self.fallbackFlushTask?.cancel()
+                self.syncCurrentLibraryIfNeeded()
                 self.flushPendingCommands()
             }
             return
@@ -674,12 +710,11 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 self.fallbackFlushTask?.cancel()
                 self.flushPendingCommands()
             }
-            self.connectionStatus = self.settings.useEmbeddedSinkServer
-                ? "Локальный Синк активен (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
-                : "Синхронизировано с \(self.settings.sinkBaseURL.host ?? "Синк")"
+            self.connectionStatus = "Локальный Синк активен (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
             if let lib = parsed.library {
                 if !lib.playlists.isEmpty || !lib.tracks.isEmpty || self.library.playlists.isEmpty {
                     self.library = lib
+                    self.lastSyncedLibrarySignature = "\(lib.playlists.count):\(lib.tracks.count):\(lib.playlists.first?.id ?? "")"
                 }
             }
             if let p = parsed.player {
@@ -690,7 +725,13 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 let playMismatch = p.isPlaying != self.player.isPlaying
                 let isGuardActive = Date() < self.optimisticPlayerGuardUntil && (playMismatch || trackMismatch)
                 if !hadPendingBeforeFlush && !isPreReadyClobber && !isGuardActive {
-                    self.player = p
+                    // Never wipe a cached native currentTrackId with a blank pre-hydration SPA player
+                    if p.currentTrackId != nil || self.player.currentTrackId == nil || !self.player.isPlaying {
+                        self.player = p
+                        if p.currentTrackId != nil {
+                            self.persistCachedPlayerSnapshot(p)
+                        }
+                    }
                     if !trackMismatch && !playMismatch {
                         self.optimisticExpectedTrackId = nil
                         self.optimisticPlayerGuardUntil = .distantPast
@@ -712,8 +753,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 }
 
-/// Handles navigation, OAuth popups (Telegram / Google login), and WebContent process recovery
-/// for the embedded persistent Sink WKWebView.
+/// Hard-locks the embedded Sink WKWebView main frame to loopback (`127.0.0.1` / `localhost`)
+/// while permitting YouTube embed subframes and recovering automatically from load or process failures.
 @MainActor
 private final class SinkWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     weak var controller: SinkExtensionController?
@@ -727,6 +768,14 @@ private final class SinkWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDel
         controller?.markWebViewNavigationFinished()
     }
 
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        controller?.handleWebViewNavigationFailure(error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        controller?.handleWebViewNavigationFailure(error: error)
+    }
+
     func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
@@ -737,12 +786,27 @@ private final class SinkWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDel
             return
         }
         let scheme = url.scheme?.lowercased() ?? ""
+        let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+
+        if isMainFrame {
+            // Main frame of Sink's internal WebView MUST NEVER navigate to any remote host
+            // (eliminates any chance of hitting Cursor/Grok cloud apps or external YouTube pages).
+            if scheme == "about" || scheme == "data" || scheme == "blob" {
+                decisionHandler(.allow)
+                return
+            }
+            if (scheme == "http" || scheme == "https"), SinkExtensionController.isLoopbackHost(url.host) {
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
+            return
+        }
+
+        // Subframes (YouTube IFrame player & its internal media frames)
         if ["http", "https", "about", "data", "blob", "javascript"].contains(scheme) {
             decisionHandler(.allow)
             return
-        }
-        if scheme == "tg" && UIApplication.shared.canOpenURL(url) {
-            UIApplication.shared.open(url)
         }
         decisionHandler(.cancel)
     }
@@ -753,15 +817,7 @@ private final class SinkWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDel
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        guard let url = navigationAction.request.url else { return nil }
-        let host = url.host?.lowercased() ?? ""
-        if host.contains("oauth.telegram.org") || host.contains("t.me") || host.contains("accounts.google.com") {
-            webView.load(URLRequest(url: url))
-            return nil
-        }
-        if url.scheme?.hasPrefix("http") == true {
-            controller?.onOpenExternalURLInTab?(url)
-        }
+        // Never allow popups from the hidden Sink player WebView to hijack browsing tabs.
         return nil
     }
 
@@ -769,6 +825,6 @@ private final class SinkWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDel
         let now = Date()
         guard now.timeIntervalSince(lastTerminationReloadAt) > 3.0 else { return }
         lastTerminationReloadAt = now
-        webView.reload()
+        controller?.reloadSinkWebView()
     }
 }

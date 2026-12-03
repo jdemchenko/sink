@@ -31,7 +31,6 @@
 		659C023ABAC37CD1F0989892 /* SinkLibraryTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8938E85013D4B0F3363F793 /* SinkLibraryTabView.swift */; };
 		CB3563ABDCD8E722FF130CE8 /* SinkMiniPlayerBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D6294CD04D9ED881C884C80 /* SinkMiniPlayerBar.swift */; };
 		0DCD347ABB5E4D83B277F27B /* SinkPlayerTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A66B0E7A3D1B601BF5AD277E /* SinkPlayerTabView.swift */; };
-		1E06555DA81187F0F62EEA28 /* SinkWebEmbedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2021A842E8014A0AB81C9951 /* SinkWebEmbedView.swift */; };
 		50412E7960B03B9DA3CEC1BF /* AddressBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04C60FDE9C2AE9760B151E03 /* AddressBarView.swift */; };
 		44F32F2CF3536261C980EAB8 /* BookmarksHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C857D7484D0A7921C2DBA9EF /* BookmarksHistoryView.swift */; };
 		63EA6563DDD90927E60CEC17 /* BrowserRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C628AE04D41DA0C44C394BF /* BrowserRootView.swift */; };
@@ -103,7 +102,6 @@
 		E8938E85013D4B0F3363F793 /* SinkLibraryTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkLibraryTabView.swift"; path = "SinkBrowser/SinkExtension/Views/SinkLibraryTabView.swift"; sourceTree = SOURCE_ROOT; };
 		0D6294CD04D9ED881C884C80 /* SinkMiniPlayerBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkMiniPlayerBar.swift"; path = "SinkBrowser/SinkExtension/Views/SinkMiniPlayerBar.swift"; sourceTree = SOURCE_ROOT; };
 		A66B0E7A3D1B601BF5AD277E /* SinkPlayerTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkPlayerTabView.swift"; path = "SinkBrowser/SinkExtension/Views/SinkPlayerTabView.swift"; sourceTree = SOURCE_ROOT; };
-		2021A842E8014A0AB81C9951 /* SinkWebEmbedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkWebEmbedView.swift"; path = "SinkBrowser/SinkExtension/Views/SinkWebEmbedView.swift"; sourceTree = SOURCE_ROOT; };
 		04C60FDE9C2AE9760B151E03 /* AddressBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AddressBarView.swift"; path = "SinkBrowser/Views/AddressBarView.swift"; sourceTree = SOURCE_ROOT; };
 		C857D7484D0A7921C2DBA9EF /* BookmarksHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BookmarksHistoryView.swift"; path = "SinkBrowser/Views/BookmarksHistoryView.swift"; sourceTree = SOURCE_ROOT; };
 		7C628AE04D41DA0C44C394BF /* BrowserRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserRootView.swift"; path = "SinkBrowser/Views/BrowserRootView.swift"; sourceTree = SOURCE_ROOT; };
@@ -216,7 +214,6 @@
 				E8938E85013D4B0F3363F793 /* SinkLibraryTabView.swift */,
 				0D6294CD04D9ED881C884C80 /* SinkMiniPlayerBar.swift */,
 				A66B0E7A3D1B601BF5AD277E /* SinkPlayerTabView.swift */,
-				2021A842E8014A0AB81C9951 /* SinkWebEmbedView.swift */,
 			);
 			name = "SinkExtension";
 			sourceTree = "<group>";
@@ -426,7 +423,6 @@
 				659C023ABAC37CD1F0989892 /* SinkLibraryTabView.swift */,
 				CB3563ABDCD8E722FF130CE8 /* SinkMiniPlayerBar.swift */,
 				0DCD347ABB5E4D83B277F27B /* SinkPlayerTabView.swift */,
-				1E06555DA81187F0F62EEA28 /* SinkWebEmbedView.swift */,
 				50412E7960B03B9DA3CEC1BF /* AddressBarView.swift */,
 				44F32F2CF3536261C980EAB8 /* BookmarksHistoryView.swift */,
 				63EA6563DDD90927E60CEC17 /* BrowserRootView.swift */,

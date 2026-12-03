@@ -1,0 +1,115 @@
+import SwiftUI
+
+struct SinkMiniPlayerBar: View {
+    @ObservedObject var sink: SinkExtensionController
+    let backgroundAudioEnabled: Bool
+    let onTapExpand: () -> Void
+
+    var body: some View {
+        if let track = sink.currentTrack {
+            HStack(spacing: 12) {
+                Button(action: onTapExpand) {
+                    HStack(spacing: 10) {
+                        artworkThumb(urlString: track.artworkUrl)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(track.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+
+                                if backgroundAudioEnabled && sink.player.isPlaying {
+                                    Image(systemName: "waveform")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(SinkTheme.tealSoft)
+                                }
+                            }
+
+                            Text(track.artist)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.72))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                HStack(spacing: 4) {
+                    Button {
+                        sink.prevTrack()
+                    } label: {
+                        Image(systemName: "backward.end.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 32, height: 34)
+                    }
+                    .accessibilityLabel("Предыдущий трек")
+
+                    Button {
+                        sink.togglePlay()
+                    } label: {
+                        Image(systemName: sink.player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(SinkTheme.tealBright.opacity(0.28), in: Circle())
+                    }
+                    .accessibilityLabel(sink.player.isPlaying ? "Пауза" : "Играть")
+
+                    Button {
+                        sink.nextTrack()
+                    } label: {
+                        Image(systemName: "forward.end.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 32, height: 34)
+                    }
+                    .accessibilityLabel("Следующий трек")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(SinkTheme.ink)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(SinkTheme.tealBright.opacity(0.32), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+            )
+            .padding(.horizontal, 10)
+            .padding(.bottom, 4)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder
+    private func artworkThumb(urlString: String?) -> some View {
+        if let urlString, let url = URL(string: urlString) {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    placeholderThumb
+                }
+            }
+            .frame(width: 38, height: 38)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        } else {
+            placeholderThumb
+        }
+    }
+
+    private var placeholderThumb: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(SinkTheme.inkSoft)
+            SinkWaveGlyph(size: 20, color: SinkTheme.tealSoft)
+        }
+        .frame(width: 38, height: 38)
+    }
+}

@@ -1,0 +1,29 @@
+import XCTest
+@testable import SinkBrowser
+
+final class HTTPSUpgradePolicyTests: XCTestCase {
+    func testUpgradesHTTPToHTTPSWhenEnabled() {
+        let policy = HTTPSUpgradePolicy()
+        let httpURL = URL(string: "http://example.com/news")!
+        let upgraded = policy.shouldUpgradeToHTTPS(httpURL, httpsFirstEnabled: true)
+        XCTAssertEqual(upgraded?.absoluteString, "https://example.com/news")
+    }
+
+    func testSkipsLocalhostAndDowngradedHosts() {
+        let policy = HTTPSUpgradePolicy()
+        XCTAssertNil(policy.shouldUpgradeToHTTPS(URL(string: "http://localhost:5173")!, httpsFirstEnabled: true))
+        XCTAssertNil(policy.shouldUpgradeToHTTPS(URL(string: "http://127.0.0.1:8080")!, httpsFirstEnabled: true))
+
+        policy.markHostDowngraded("legacy.example.org")
+        XCTAssertNil(policy.shouldUpgradeToHTTPS(URL(string: "http://legacy.example.org")!, httpsFirstEnabled: true))
+    }
+
+    func testResolvesDomainVersusSearchQuery() {
+        let policy = HTTPSUpgradePolicy()
+        let direct = policy.resolveInput("youtube.com/watch?v=abc", searchEngine: .yandex, httpsFirstEnabled: true)
+        XCTAssertEqual(direct?.absoluteString, "https://youtube.com/watch?v=abc")
+
+        let search = policy.resolveInput("синтезаторная музыка", searchEngine: .yandex, httpsFirstEnabled: true)
+        XCTAssertEqual(search?.host, "ya.ru")
+    }
+}

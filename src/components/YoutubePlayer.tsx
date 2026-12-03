@@ -461,11 +461,16 @@ export function YoutubePlayer() {
 
               if (e.data === paused) {
                 const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
-                // During iOS screen-lock / background / unlock transitions, WebKit can emit a
-                // transient PAUSED state even while already playing. Never drop React isPlaying
-                // (which would trigger pauseVideo() and hard-stop audio); nudge playback instead.
-                if (wantPlayRef.current && guard?.isInBackgroundTransition?.()) {
-                  if (resumeAttemptsRef.current < 6) {
+                const explicitPause = Boolean(guard?.isExplicitUserPause?.())
+                const inBackgroundLock = Boolean(
+                  guard?.isInBackgroundTransition?.() || guard?.isInBackgroundLock?.(),
+                )
+                // During iOS screen-lock / background / unlock transitions, WebKit can emit
+                // PAUSED even while the user never tapped Pause. Never drop React isPlaying
+                // (which would trigger markUserPause() + pauseVideo() and hard-stop audio);
+                // nudge playback instead until either playing resumes or user explicitly pauses.
+                if (wantPlayRef.current && !explicitPause && inBackgroundLock) {
+                  if (resumeAttemptsRef.current < 10) {
                     resumeAttemptsRef.current += 1
                     try {
                       playerRef.current?.playVideo()

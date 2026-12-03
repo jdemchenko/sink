@@ -11,15 +11,13 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        delegate?.userContentController(userContentController, didReceive: message)
+        delegate?.userContentController(userContentController, didReceive message)
     }
 }
 
 /// Manages Brave-class all-frames media backgrounding (`forMainFrameOnly: false`, `.page` world)
-/// and PR #40830-style background/foreground transition resume guards across all active WKWebViews.
-///
-/// Important: never calls `AVAudioSession.setActive(true)` during playback — WebKit's out-of-process
-/// GPU audio session (`com.apple.WebKit.GPU`) owns playback and Lock Screen Now Playing natively.
+/// and resilient background/lock-screen resume guards across all active WKWebViews (both regular
+/// browser tabs like `m.youtube.com` and Sink's embedded YouTube player).
 @MainActor
 final class MediaBackgroundingEngine {
     static let mediaBridgeHandlerName = "sinkMediaBridge"
@@ -88,32 +86,38 @@ final class MediaBackgroundingEngine {
         }
     }
 
-    /// Mirrors Brave PR #40830 (`willResignActive`): snapshot which `<video>`/`<audio>` elements
-    /// are currently playing BEFORE iOS suspends the scene and hold a short `UIBackgroundTask`
-    /// so iOS does not freeze WebContent IPC mid-lock if audio briefly hiccups.
-    func handleWillResignActive(settings: BrowserSettings, webViews: [WKWebView]) {
+    /// Mirrors Brave `willResignActive`: snapshot which `<video>`/`<audio>` elements are currently
+    /// playing BEFORE iOS suspends the scene and hold a transient `UIBackgroundTask` so iOS does not
+    /// freeze WebContent IPC mid-lock while WebKit detaches the video surface.
+    func handleWillResignActive(settings: BrowserSettings, webViews: [WKWebView], hasActiveMedia: Bool = true) {
         guard settings.backgroundAudioEnabled else { return }
         let now = Date()
         guard now.timeIntervalSince(lastWillResignAt) > 0.15 else { return }
         lastWillResignAt = now
 
-        beginTransientBackgroundGuardTask(durationSeconds: 4.5)
+        if hasActiveMedia {
+            beginTransientBackgroundGuardTask(durationSeconds: 12.0)
+        }
         let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.prepareForBackground();"
         for webView in webViews {
             webView.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
         }
     }
 
-    /// Mirrors Brave PR #40830 (`didEnterBackground`): keep a brief background task alive while
-    /// gently nudging any playing `<video>` that WebKit C++ auto-paused during lock/GPU detach,
-    /// without stealing `AVAudioSession` from WebKit GPU.
-    func handleDidEnterBackground(settings: BrowserSettings, webViews: [WKWebView]) {
+    /// Mirrors Brave `didEnterBackground`: hold a transient background task while nudging any
+    /// playing `<video>` that WebKit C++ auto-paused during lock/GPU detach (both browser tabs
+    /// and cross-origin YouTube iframes inside Sink).
+    func handleDidEnterBackground(settings: BrowserSettings, webViews: [WKWebView], hasActiveMedia: Bool = true) {
         guard settings.backgroundAudioEnabled else { return }
         let now = Date()
         guard now.timeIntervalSince(lastDidEnterBackgroundAt) > 0.15 else { return }
         lastDidEnterBackgroundAt = now
 
-        beginTransientBackgroundGuardTask(durationSeconds: 4.5)
+        if hasActiveMedia {
+            AudioSessionManager.shared.ensurePlaybackCategoryActiveForBackground()
+            beginTransientBackgroundGuardTask(durationSeconds: 12.0)
+        }
+
         let prepareJS = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.prepareForBackground();"
         for webView in webViews {
             webView.evaluateJavaScript(prepareJS, in: nil, in: .page, completionHandler: nil)
@@ -122,20 +126,22 @@ final class MediaBackgroundingEngine {
         guard settings.backgroundResumeGuard250ms else { return }
         scheduleResumeNudges(
             js: "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.resumeAfterBackground();",
-            delaysMs: [100, 320, 800, 1600, 2600],
+            delaysMs: [60, 180, 420, 900, 1600, 2800, 4500],
             webViews: webViews
         )
     }
 
     /// Fires when iOS engages device lock (`protectedDataWillBecomeUnavailableNotification`),
-    /// which can trigger a second WebKit media pause wave after `didEnterBackground`.
-    func handleProtectedDataWillLock(settings: BrowserSettings, webViews: [WKWebView]) {
+    /// which often triggers a second WebKit media pause wave seconds after `didEnterBackground`.
+    func handleProtectedDataWillLock(settings: BrowserSettings, webViews: [WKWebView], hasActiveMedia: Bool = true) {
         guard settings.backgroundAudioEnabled else { return }
         let now = Date()
         guard now.timeIntervalSince(lastProtectedDataLockAt) > 0.25 else { return }
         lastProtectedDataLockAt = now
 
-        beginTransientBackgroundGuardTask(durationSeconds: 3.5)
+        if hasActiveMedia {
+            beginTransientBackgroundGuardTask(durationSeconds: 10.0)
+        }
         let prepareJS = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.prepareForBackground();"
         for webView in webViews {
             webView.evaluateJavaScript(prepareJS, in: nil, in: .page, completionHandler: nil)
@@ -144,7 +150,7 @@ final class MediaBackgroundingEngine {
         guard settings.backgroundResumeGuard250ms else { return }
         scheduleResumeNudges(
             js: "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.resumeAfterBackground();",
-            delaysMs: [140, 480, 1200],
+            delaysMs: [100, 350, 900, 1800, 3200],
             webViews: webViews,
             replaceExisting: false
         )
@@ -166,6 +172,22 @@ final class MediaBackgroundingEngine {
             delaysMs: [80, 350],
             webViews: webViews
         )
+    }
+
+    func handleAudioInterruptionBegan(webViews: [WKWebView]) {
+        cancelPendingResumeNudges()
+        let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.onAudioInterruptionBegan();"
+        for webView in webViews {
+            webView.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+        }
+    }
+
+    func handleAudioInterruptionEnded(shouldResume: Bool, settings: BrowserSettings, webViews: [WKWebView]) {
+        let resumeFlag = (shouldResume && settings.backgroundAudioEnabled) ? "true" : "false"
+        let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.onAudioInterruptionEnded(\(resumeFlag));"
+        for webView in webViews {
+            webView.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+        }
     }
 
     private func scheduleResumeNudges(

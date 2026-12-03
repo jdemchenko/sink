@@ -148,6 +148,21 @@ final class AppCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        // Hook AVAudioSession interruptions so real calls/Siri/alarms pause auto-resume cleanly
+        // and resume automatically when iOS reports `.shouldResume`.
+        AudioSessionManager.shared.onInterruptionBegan = { [weak self] in
+            guard let self else { return }
+            self.mediaEngine.handleAudioInterruptionBegan(webViews: self.allWebViewsIncludingSink)
+        }
+        AudioSessionManager.shared.onInterruptionEnded = { [weak self] shouldResume in
+            guard let self else { return }
+            self.mediaEngine.handleAudioInterruptionEnded(
+                shouldResume: shouldResume,
+                settings: self.settings,
+                webViews: self.allWebViewsIncludingSink
+            )
+        }
+
         // Hook UIKit lifecycle notifications directly (synchronous, ahead of SwiftUI's delayed
         // `scenePhase` updates) so `prepareForBackground` runs before WebKit suspends media on lock.
         let nc = NotificationCenter.default
@@ -156,7 +171,8 @@ final class AppCoordinator: ObservableObject {
                 guard let self else { return }
                 self.mediaEngine.handleWillResignActive(
                     settings: self.settings,
-                    webViews: self.allWebViewsIncludingSink
+                    webViews: self.allWebViewsIncludingSink,
+                    hasActiveMedia: self.isAnyMediaActivelyPlaying
                 )
             }
             .store(in: &cancellables)
@@ -167,7 +183,8 @@ final class AppCoordinator: ObservableObject {
                 self.sinkExtension.handleAppDidEnterBackgroundForImport()
                 self.mediaEngine.handleDidEnterBackground(
                     settings: self.settings,
-                    webViews: self.allWebViewsIncludingSink
+                    webViews: self.allWebViewsIncludingSink,
+                    hasActiveMedia: self.isAnyMediaActivelyPlaying
                 )
             }
             .store(in: &cancellables)
@@ -177,7 +194,8 @@ final class AppCoordinator: ObservableObject {
                 guard let self else { return }
                 self.mediaEngine.handleProtectedDataWillLock(
                     settings: self.settings,
-                    webViews: self.allWebViewsIncludingSink
+                    webViews: self.allWebViewsIncludingSink,
+                    hasActiveMedia: self.isAnyMediaActivelyPlaying
                 )
             }
             .store(in: &cancellables)
@@ -223,14 +241,22 @@ final class AppCoordinator: ObservableObject {
         switch phase {
         case .inactive:
             // Snapshot playing elements before iOS transitions to background/lock screen (Brave PR #40830).
-            mediaEngine.handleWillResignActive(settings: settings, webViews: allWebViewsIncludingSink)
+            mediaEngine.handleWillResignActive(
+                settings: settings,
+                webViews: allWebViewsIncludingSink,
+                hasActiveMedia: isAnyMediaActivelyPlaying
+            )
         case .background:
             // Avoid triggering a GPU WebView snapshot during background transition while audio is playing,
             // as WebKit GPU surface capture right as iOS revokes GPU access can stall audio playback.
             if !isAnyMediaActivelyPlaying {
                 tabManager.currentTab.captureSnapshot()
             }
-            mediaEngine.handleDidEnterBackground(settings: settings, webViews: allWebViewsIncludingSink)
+            mediaEngine.handleDidEnterBackground(
+                settings: settings,
+                webViews: allWebViewsIncludingSink,
+                hasActiveMedia: isAnyMediaActivelyPlaying
+            )
         case .active:
             // Re-ensure local loopback HTTP listener & embedded Sink WebView are alive after iOS suspension.
             embeddedServer.ensureRunning()

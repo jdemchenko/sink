@@ -1168,8 +1168,12 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                         if ended && self.accountPlaybackDidStart {
                             self.nextTrack()
                         } else if self.accountPlaybackDidStart && paused != !self.player.isPlaying && polls > 4 {
-                            // Sync external Lock Screen / Control Center pause or resume back to SwiftUI
-                            self.player.isPlaying = !paused
+                            // Only sync a passive pause back to SwiftUI when foregrounded (or on
+                            // explicit resume), so a transient iOS screen-lock WebKit pause never
+                            // flips `player.isPlaying = false` before MediaBackgroundingScript resumes.
+                            if !paused || UIApplication.shared.applicationState == .active {
+                                self.player.isPlaying = !paused
+                            }
                         }
                     }
                 }

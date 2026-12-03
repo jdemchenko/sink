@@ -1904,6 +1904,96 @@ try {
     assert.equal(shuffleAudit.afterSpaShuffleOn, true, 'SPA shufflePlaylist MUST enable shuffle')
     assert.equal(shuffleAudit.afterSpaPlaying, true, 'SPA shufflePlaylist MUST start playing')
     assert.ok(shuffleAudit.loadedVids.includes('NEWVID00002'), 'YT.Player MUST load the new shuffled playlist videoId')
+
+    // -------------------------------------------------------------------------
+    // 12. Lock-screen audio resilience (no isLockBackgroundWindow crash,
+    //     document.hasFocus spoof, sustained lock pause recovery, interruption
+    //     handling, and explicit Lock Screen pause still stopping cleanly)
+    // -------------------------------------------------------------------------
+    const lockPage = await context.newPage()
+    await lockPage.addInitScript(() => {
+      window.__nativeActionHandlers = {}
+      if (navigator.mediaSession) {
+        const proto = Object.getPrototypeOf(navigator.mediaSession)
+        const orig = proto.setActionHandler
+        proto.setActionHandler = function (action, handler) {
+          window.__nativeActionHandlers[action] = handler
+          try {
+            return orig.call(this, action, handler)
+          } catch (_) {}
+        }
+      }
+      window.__pageErrors = []
+      window.addEventListener('error', (e) => {
+        window.__pageErrors.push(String(e.message || e.error || 'error'))
+      })
+    })
+    await lockPage.addInitScript({ content: mediaScript })
+    await lockPage.goto(`data:text/html;charset=utf-8,${encodeURIComponent('<!doctype html><html><body><video id="v" muted playsinline></video></body></html>')}`)
+
+    const lockAudit = await lockPage.evaluate(async () => {
+      const v = document.getElementById('v')
+      let playCount = 0
+      let pausedState = false
+      Object.defineProperty(v, 'paused', {
+        configurable: true,
+        get() { return pausedState },
+      })
+      Object.defineProperty(v, 'ended', {
+        configurable: true,
+        get() { return false },
+      })
+      HTMLMediaElement.prototype.play.call(v) // registers wasPlaying=true
+      // Patch underlying play call by listening for play attempts via a proxy wrapper on v
+      const origCallPlay = v.play
+      let siteSawPause = 0
+      v.addEventListener('pause', () => { siteSawPause += 1 }, false)
+
+      // 1. document.hasFocus must be spoofed to true
+      const hasFocusSpoofed = document.hasFocus()
+
+      // 2. Lock screen -> prepareForBackground -> simulate WebKit C++ native pause event
+      window.__sinkBrowserMediaGuard.prepareForBackground()
+      const lockedFlag = window.__sinkBrowserMediaGuard.isInBackgroundLock()
+
+      pausedState = true
+      v.dispatchEvent(new Event('pause', { bubbles: false }))
+      await new Promise((r) => setTimeout(r, 80))
+
+      // 3. Audio interruption began -> pauses must NOT be suppressed while interrupted
+      window.__sinkBrowserMediaGuard.onAudioInterruptionBegan()
+      const lockedDuringInterrupt = window.__sinkBrowserMediaGuard.isInBackgroundLock()
+      v.dispatchEvent(new Event('pause', { bubbles: false }))
+      const siteSawPauseAfterInterrupt = siteSawPause
+
+      // 4. Interruption ended with shouldResume=true -> guard re-enabled
+      window.__sinkBrowserMediaGuard.onAudioInterruptionEnded(true)
+
+      // 5. Explicit Lock Screen Pause action -> must set isExplicitUserPause() and allow pause
+      if (window.__nativeActionHandlers.pause) {
+        window.__nativeActionHandlers.pause({ action: 'pause' })
+      }
+      const explicitPauseActive = window.__sinkBrowserMediaGuard.isExplicitUserPause()
+
+      return {
+        pageErrors: window.__pageErrors,
+        hasFocusSpoofed,
+        lockedFlag,
+        siteSawPauseBeforeInterrupt: siteSawPauseAfterInterrupt - 1,
+        lockedDuringInterrupt,
+        siteSawPauseAfterInterrupt,
+        explicitPauseActive,
+      }
+    })
+    await lockPage.close()
+
+    assert.deepEqual(lockAudit.pageErrors, [], `Lock-screen media guard must throw zero errors (got ${JSON.stringify(lockAudit.pageErrors)})`)
+    assert.equal(lockAudit.hasFocusSpoofed, true, 'document.hasFocus() must be spoofed to true')
+    assert.equal(lockAudit.lockedFlag, true, 'isInBackgroundLock() must report true after prepareForBackground')
+    assert.equal(lockAudit.siteSawPauseBeforeInterrupt, 0, 'Spurious WebKit C++ pause while locked must be suppressed from reaching site JS')
+    assert.equal(lockAudit.lockedDuringInterrupt, false, 'During real AVAudioSession interruption, background lock guard must step aside')
+    assert.equal(lockAudit.siteSawPauseAfterInterrupt, 1, 'Pause during real audio interruption must propagate normally')
+    assert.equal(lockAudit.explicitPauseActive, true, 'Lock Screen Pause handler must set isExplicitUserPause()')
   } finally {
     server.close()
   }

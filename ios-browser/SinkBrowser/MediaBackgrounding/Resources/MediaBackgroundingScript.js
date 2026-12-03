@@ -11,11 +11,13 @@
   window.__sinkBrowserMediaGuardInstalled = true;
 
   const MESSAGE_PREFIX = '__SINK_BROWSER_MEDIA_CMD_V1__';
-  const BACKGROUND_GUARD_WINDOW_MS = 4500;
-  const FOREGROUND_GUARD_WINDOW_MS = 1800;
+  const BACKGROUND_GUARD_WINDOW_MS = 10000;
+  const FOREGROUND_GUARD_WINDOW_MS = 2200;
   const TRACK_SWITCH_GUARD_WINDOW_MS = 4500;
   const SEEK_GUARD_WINDOW_MS = 1800;
-  const EARLY_PAUSE_RECOVERY_WINDOW_MS = 1500;
+  const EARLY_PAUSE_RECOVERY_WINDOW_MS = 2500;
+  const WATCHDOG_INTERVAL_MS = 1400;
+  const MAX_CONSECUTIVE_WATCHDOG_FAILS = 8;
 
   // Default runtime config; updated dynamically from Swift via __sinkBrowserMediaGuard.configure(...)
   const config = Object.assign(
@@ -55,8 +57,12 @@
   let lastTrackSwitchTs = 0;
   let lastSeekTs = 0;
   let isLockBackgroundActive = lastRealHidden;
+  let audioInterruptionActive = false;
   let lastUserGestureTs = 0;
   let explicitUserPauseUntil = 0;
+  let backgroundWatchdogId = null;
+  let consecutiveWatchdogFails = 0;
+  const trackedAudioContexts = new Set();
 
   const userHitPause = new WeakMap();
   const wasPlaying = new WeakMap();
@@ -75,21 +81,134 @@
     return Date.now() - lastTrackSwitchTs <= TRACK_SWITCH_GUARD_WINDOW_MS;
   }
 
+  function isInBackgroundLock() {
+    if (audioInterruptionActive) return false;
+    return isLockBackgroundActive || readRealHidden();
+  }
+
   function isInLockBackgroundWindow() {
-    if (!isLockBackgroundActive) return false;
+    if (audioInterruptionActive) return false;
+    if (isLockBackgroundActive || readRealHidden()) return true;
     const latestLockTs = Math.max(lastBecameHiddenTs, lastNativeGuardTs);
     return latestLockTs > 0 && Date.now() - latestLockTs <= BACKGROUND_GUARD_WINDOW_MS;
   }
 
   function isInTransitionGuardWindow() {
-    if (isExplicitUserPauseActive()) return false;
+    if (isExplicitUserPauseActive() || audioInterruptionActive) return false;
     const now = Date.now();
+    if (isLockBackgroundActive || readRealHidden()) return true;
     if (now - lastBecameHiddenTs <= BACKGROUND_GUARD_WINDOW_MS) return true;
     if (now - lastBecameVisibleTs <= FOREGROUND_GUARD_WINDOW_MS) return true;
     if (now - lastNativeGuardTs <= BACKGROUND_GUARD_WINDOW_MS) return true;
     if (now - lastTrackSwitchTs <= TRACK_SWITCH_GUARD_WINDOW_MS) return true;
     if (now - lastSeekTs <= SEEK_GUARD_WINDOW_MS) return true;
     return false;
+  }
+
+  function installAudioContextTracker() {
+    const NativeAC = window.AudioContext || window.webkitAudioContext;
+    if (!NativeAC || NativeAC.__sinkWrapped) return;
+    try {
+      const WrappedAC = function sinkAudioContext() {
+        const ctx = new NativeAC(...arguments);
+        trackedAudioContexts.add(ctx);
+        return ctx;
+      };
+      WrappedAC.prototype = NativeAC.prototype;
+      WrappedAC.__sinkWrapped = true;
+      Object.setPrototypeOf(WrappedAC, NativeAC);
+      if (window.AudioContext) window.AudioContext = WrappedAC;
+      if (window.webkitAudioContext) window.webkitAudioContext = WrappedAC;
+    } catch (_) {}
+  }
+
+  function resumeSuspendedAudioContexts() {
+    trackedAudioContexts.forEach((ctx) => {
+      try {
+        if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+          const p = ctx.resume();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      } catch (_) {}
+    });
+  }
+
+  function kickYouTubeInternalPlayer() {
+    if (!isYouTubeHost()) return;
+    try {
+      // Dismiss YouTube's "Video paused. Continue watching?" idle modal in background if present
+      const idleBtns = document.querySelectorAll(
+        'ytmusic-you-there-renderer button, ytm-confirm-dialog-renderer button, yt-confirm-dialog-renderer #confirm-button button'
+      );
+      if (idleBtns.length === 1 && !idleBtns[0].disabled) {
+        idleBtns[0].click();
+      }
+      const mp = document.getElementById('movie_player');
+      if (mp && typeof mp.playVideo === 'function') {
+        const st = typeof mp.getPlayerState === 'function' ? mp.getPlayerState() : 2;
+        if (st === 2 || st === -1 || st === 5) {
+          mp.playVideo();
+        }
+      }
+    } catch (_) {}
+  }
+
+  function stopBackgroundWatchdog() {
+    if (backgroundWatchdogId !== null) {
+      window.clearInterval(backgroundWatchdogId);
+      backgroundWatchdogId = null;
+    }
+    consecutiveWatchdogFails = 0;
+  }
+
+  function startBackgroundWatchdog() {
+    if (backgroundWatchdogId !== null) return;
+    if (!config.enabled || !config.preventWebKitPause || isExplicitUserPauseActive() || audioInterruptionActive) {
+      return;
+    }
+    consecutiveWatchdogFails = 0;
+    backgroundWatchdogId = window.setInterval(() => {
+      if (
+        !config.enabled ||
+        !config.preventWebKitPause ||
+        isExplicitUserPauseActive() ||
+        audioInterruptionActive ||
+        !isInBackgroundLock()
+      ) {
+        stopBackgroundWatchdog();
+        return;
+      }
+      const mediaElements = Array.from(document.querySelectorAll('video, audio'));
+      let hasAnyTracked = false;
+      let anyPausedNeedingResume = false;
+      for (const el of mediaElements) {
+        if (el.ended || userHitPause.get(el) === true) continue;
+        if (!el.paused) {
+          hasAnyTracked = true;
+          wasPlaying.set(el, true);
+          resumeAttempts.set(el, 0);
+          consecutiveWatchdogFails = 0;
+          continue;
+        }
+        if (wasPlaying.get(el) === true) {
+          hasAnyTracked = true;
+          anyPausedNeedingResume = true;
+          safeCallOriginalPlay(el);
+        }
+      }
+      if (!hasAnyTracked) {
+        stopBackgroundWatchdog();
+        return;
+      }
+      if (anyPausedNeedingResume) {
+        consecutiveWatchdogFails += 1;
+        kickYouTubeInternalPlayer();
+        resumeSuspendedAudioContexts();
+        if (consecutiveWatchdogFails >= MAX_CONSECUTIVE_WATCHDOG_FAILS) {
+          stopBackgroundWatchdog();
+        }
+      }
+    }, WATCHDOG_INTERVAL_MS);
   }
 
   function installUserGestureTracker() {
@@ -112,15 +231,16 @@
   }
 
   function scheduleElementResumeRetries(el) {
-    if (!el || !config.enabled || !config.preventWebKitPause) return;
+    if (!el || !config.enabled || !config.preventWebKitPause || audioInterruptionActive) return;
     cancelElementResumeRetries(el);
-    const delays = [90, 280, 650];
+    const delays = [60, 180, 420, 880, 1550];
     const timers = [];
     for (let i = 0; i < delays.length; i++) {
       const tid = window.setTimeout(() => {
         if (
           !config.enabled ||
           !config.preventWebKitPause ||
+          audioInterruptionActive ||
           isExplicitUserPauseActive() ||
           userHitPause.get(el) === true ||
           wasPlaying.get(el) !== true ||
@@ -130,6 +250,8 @@
           return;
         }
         safeCallOriginalPlay(el);
+        kickYouTubeInternalPlayer();
+        resumeSuspendedAudioContexts();
       }, delays[i]);
       timers.push(tid);
     }
@@ -137,11 +259,13 @@
   }
 
   function recoverRecentlyInterruptedElements(mediaElements) {
-    if (!config.enabled || !config.preventWebKitPause || isExplicitUserPauseActive()) return;
+    if (!config.enabled || !config.preventWebKitPause || isExplicitUserPauseActive() || audioInterruptionActive) return;
     const now = Date.now();
+    let hasActiveOrRecovering = false;
     for (const el of mediaElements) {
       if (el.ended || userHitPause.get(el) === true) continue;
       if (!el.paused) {
+        hasActiveOrRecovering = true;
         wasPlaying.set(el, true);
         resumeAttempts.set(el, 0);
         attachMediaListeners(el);
@@ -150,13 +274,19 @@
       const unexpectedAt = lastUnexpectedPauseTs.get(el) || 0;
       const hadRecentUnexpectedPause = unexpectedAt > 0 && now - unexpectedAt <= EARLY_PAUSE_RECOVERY_WINDOW_MS;
       if (wasPlaying.get(el) === true || hadRecentUnexpectedPause) {
+        hasActiveOrRecovering = true;
         wasPlaying.set(el, true);
         userHitPause.set(el, false);
         resumeAttempts.set(el, 0);
         attachMediaListeners(el);
         safeCallOriginalPlay(el);
+        kickYouTubeInternalPlayer();
+        resumeSuspendedAudioContexts();
         scheduleElementResumeRetries(el);
       }
+    }
+    if (hasActiveOrRecovering && isInBackgroundLock()) {
+      startBackgroundWatchdog();
     }
   }
 
@@ -187,6 +317,19 @@
     defineProp(Document.prototype, 'webkitVisibilityState', origWebkitVisibilityDesc, () => 'visible');
     defineProp(Document.prototype, 'webkitHidden', origWebkitHiddenDesc, () => false);
 
+    // Prevent YouTube mobile from using `document.hasFocus()` as a secondary screen-lock detector.
+    try {
+      const origHasFocus = Document.prototype.hasFocus;
+      if (typeof origHasFocus === 'function') {
+        Document.prototype.hasFocus = function sinkWrappedHasFocus() {
+          if (config.enabled && config.spoofVisibility) {
+            return true;
+          }
+          return origHasFocus.call(this);
+        };
+      }
+    } catch (_) {}
+
     // Only intercept visibilitychange (NOT pagehide/freeze, which breaks BFCache & SPA cleanup).
     const blockEvents = ['visibilitychange', 'webkitvisibilitychange'];
     const handleVisibilityEvent = (event) => {
@@ -199,6 +342,7 @@
       } else if (!nowHidden && lastRealHidden) {
         lastBecameVisibleTs = Date.now();
         isLockBackgroundActive = false;
+        stopBackgroundWatchdog();
       }
       lastRealHidden = nowHidden;
 
@@ -211,6 +355,19 @@
       document.addEventListener(evtName, handleVisibilityEvent, true);
       window.addEventListener(evtName, handleVisibilityEvent, true);
     }
+
+    // Block window-level blur fired right as iOS locks the screen so YouTube's blur listener
+    // does not pause playback (never interferes with input/textarea focus changes).
+    window.addEventListener(
+      'blur',
+      (event) => {
+        if (event.target !== window) return;
+        if (config.enabled && config.spoofVisibility && isInLockBackgroundWindow()) {
+          event.stopImmediatePropagation();
+        }
+      },
+      true
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -632,9 +789,10 @@
   }
 
   function handleMediaSessionPause(details) {
-    explicitUserPauseUntil = Date.now() + 1500;
+    explicitUserPauseUntil = Date.now() + 2000;
     isLockBackgroundActive = false;
     lastTrackSwitchTs = 0;
+    stopBackgroundWatchdog();
     const all = Array.from(document.querySelectorAll('video, audio'));
     for (const el of all) {
       cancelElementResumeRetries(el);
@@ -948,10 +1106,14 @@
       lastUnexpectedPauseTs.set(el, Date.now());
     }
 
-    const inTransition = isInTransitionGuardWindow() || (realHiddenNow && isLockBackgroundWindow());
+    const inTransition =
+      isInTransitionGuardWindow() ||
+      (realHiddenNow && isInLockBackgroundWindow()) ||
+      isInBackgroundLock();
     const shouldGuard =
       config.enabled &&
       config.preventWebKitPause &&
+      !audioInterruptionActive &&
       !intentional &&
       !ended &&
       wasActive &&
@@ -959,7 +1121,7 @@
 
     if (shouldGuard) {
       const attempts = resumeAttempts.get(el) || 0;
-      if (attempts < 6) {
+      if (attempts < 10) {
         resumeAttempts.set(el, attempts + 1);
         // Stop propagation so YouTube IFrame JS does NOT emit YT.PlayerState.PAUSED (2),
         // which would otherwise cause Sink's YoutubePlayer to call setPlaying(false) -> pauseVideo().
@@ -972,16 +1134,21 @@
           } catch (_) {}
         }
         // WebKit C++ PlatformMediaSession paused <video> during lock/unlock/track-switch
-        // without calling JS HTMLMediaElement.prototype.pause. Resume immediately + retry
-        // briefly in case WebKit coalesces a synchronous play() mid-transition.
+        // without calling JS HTMLMediaElement.prototype.pause. Resume immediately + sync
+        // YouTube's internal player state + schedule retries in case WebKit coalesces play().
         safeCallOriginalPlay(el);
+        kickYouTubeInternalPlayer();
+        resumeSuspendedAudioContexts();
         scheduleElementResumeRetries(el);
+        if (isInBackgroundLock()) {
+          startBackgroundWatchdog();
+        }
         return;
       }
     }
 
-    // Outside transition window (e.g. Lock Screen Pause tap, native controls Pause, AirPods removed):
-    // respect the pause immediately and update state.
+    // Outside guard / explicit user pause (Lock Screen Pause, Sink UI Pause, AirPods removed,
+    // or system audio interruption): respect the pause immediately and update state.
     cancelElementResumeRetries(el);
     if (!shouldGuard) {
       wasPlaying.set(el, false);
@@ -1166,6 +1333,8 @@
 
     if (cmd === 'resumeAfterForeground') {
       isLockBackgroundActive = false;
+      audioInterruptionActive = false;
+      stopBackgroundWatchdog();
       lastBecameVisibleTs = Date.now();
       resumeInterruptedMedia(mediaElements);
       enforceTrackSwitchMediaSession();
@@ -1173,10 +1342,31 @@
       return;
     }
 
+    if (cmd === 'onAudioInterruptionBegan') {
+      audioInterruptionActive = true;
+      stopBackgroundWatchdog();
+      for (const el of mediaElements) {
+        cancelElementResumeRetries(el);
+      }
+      broadcastToChildFrames('onAudioInterruptionBegan');
+      return;
+    }
+
+    if (cmd === 'onAudioInterruptionEnded') {
+      audioInterruptionActive = false;
+      const shouldResume = Boolean(payload && payload.shouldResume);
+      if (shouldResume) {
+        resumeInterruptedMedia(mediaElements);
+      }
+      broadcastToChildFrames('onAudioInterruptionEnded', { shouldResume });
+      return;
+    }
+
     if (cmd === 'markUserPause') {
-      explicitUserPauseUntil = Date.now() + 1500;
+      explicitUserPauseUntil = Date.now() + 2000;
       isLockBackgroundActive = false;
       lastTrackSwitchTs = 0;
+      stopBackgroundWatchdog();
       for (const el of mediaElements) {
         cancelElementResumeRetries(el);
         userHitPause.set(el, true);
@@ -1239,9 +1429,10 @@
     }
 
     if (cmd === 'remotePause') {
-      explicitUserPauseUntil = Date.now() + 1500;
+      explicitUserPauseUntil = Date.now() + 2000;
       isLockBackgroundActive = false;
       lastTrackSwitchTs = 0;
+      stopBackgroundWatchdog();
       if (window.__sinkExtension && typeof window.__sinkExtension.pause === 'function') {
         window.__sinkExtension.pause();
       }
@@ -1266,9 +1457,10 @@
     }
 
     if (cmd === 'userPause') {
-      explicitUserPauseUntil = Date.now() + 1500;
+      explicitUserPauseUntil = Date.now() + 2000;
       isLockBackgroundActive = false;
       lastTrackSwitchTs = 0;
+      stopBackgroundWatchdog();
       for (const el of mediaElements) {
         cancelElementResumeRetries(el);
         userHitPause.set(el, true);
@@ -1337,8 +1529,13 @@
     prepareForBackground: () => handleCommand('prepareForBackground'),
     resumeAfterBackground: () => handleCommand('resumeAfterBackground'),
     resumeAfterForeground: () => handleCommand('resumeAfterForeground'),
+    onAudioInterruptionBegan: () => handleCommand('onAudioInterruptionBegan'),
+    onAudioInterruptionEnded: (shouldResume) =>
+      handleCommand('onAudioInterruptionEnded', { shouldResume: Boolean(shouldResume) }),
     markUserPause: () => handleCommand('markUserPause'),
     isInBackgroundTransition: () => isInTransitionGuardWindow(),
+    isInBackgroundLock: () => isInBackgroundLock(),
+    isExplicitUserPause: () => isExplicitUserPauseActive(),
     armTrackSwitchPlayback: () => handleCommand('armTrackSwitchPlayback'),
     kickIframePlay: () => handleCommand('kickIframePlay'),
     nextTrack: () => handleRemoteTrackSwitch('next'),
@@ -1355,6 +1552,7 @@
     },
   };
 
+  installAudioContextTracker();
   installUserGestureTracker();
   installVisibilitySpoof();
   installMediaSessionTrackControls();

@@ -129,8 +129,6 @@ final class AppCoordinator: ObservableObject {
             if isSinkOrigin {
                 if telemetry.isPlaying {
                     self.lastActiveMediaSource = .sink
-                    self.sinkExtension.syncNativeNowPlaying(force: false)
-                    self.nowPlayingBridge.scheduleOwnershipReasserts(delaysMs: [140])
                 }
                 return
             }
@@ -138,19 +136,10 @@ final class AppCoordinator: ObservableObject {
             let sinkActive = self.sinkExtension.player.isPlaying || self.sinkExtension.isPlayingViaYouTubeAccount
             guard !sinkActive else { return }
 
-            let senderID = ObjectIdentifier(senderWebView)
+            // Browser tabs keep WebKit's own Now Playing; the host only tracks which tab to route
+            // remote commands to, so a regular YouTube tab's audio pipeline is never touched.
             if telemetry.isPlaying {
-                self.lastActiveMediaSource = .browserTab(senderID)
-                self.nowPlayingBridge.updateBrowserTabNowPlaying(
-                    telemetry: telemetry,
-                    enabled: self.settings.lockScreenNowPlayingEnabled
-                )
-            } else if self.lastActiveMediaSource == .browserTab(senderID),
-                      UIApplication.shared.applicationState == .active {
-                self.nowPlayingBridge.updateBrowserTabNowPlaying(
-                    telemetry: telemetry,
-                    enabled: self.settings.lockScreenNowPlayingEnabled
-                )
+                self.lastActiveMediaSource = .browserTab(ObjectIdentifier(senderWebView))
             }
         }
 
@@ -341,10 +330,9 @@ final class AppCoordinator: ObservableObject {
     private func routeRemoteCommand(_ command: String) {
         if UIApplication.shared.applicationState != .active {
             mediaEngine.extendBackgroundGuardForRemoteAction(durationSeconds: 12.0)
-        }
-        if command != "pause" {
-            let shouldForce = (command == "next" || command == "prev" || command == "play")
-            AudioSessionManager.shared.claimPlaybackOwnership(forceReactivate: shouldForce)
+            if command != "pause" {
+                AudioSessionManager.shared.ensurePlaybackCategoryActiveForBackground()
+            }
         }
 
         // 1. If Sink is actively playing, always route remote controls to Sink.

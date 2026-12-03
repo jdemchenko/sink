@@ -17,15 +17,12 @@ struct ActiveMediaTelemetry: Equatable {
 /// Authoritative iOS Lock Screen / Control Center / AirPods Now Playing controller.
 ///
 /// Key iOS invariants:
-/// - Pairs `MPRemoteCommandCenter.shared()` + `MPNowPlayingInfoCenter.default()` with
-///   `AudioSessionManager.shared.claimPlaybackOwnership(...)` (an in-process silent PCM
-///   `AVAudioPlayer` anchor on `.playback`), so `mediaremoted` treats `SinkBrowser` itself as the
-///   active native audio owner and NEVER falls back to another app (e.g. Yandex Music) on Lock
-///   Screen `Next`/`Prev` — even when WebKit pauses briefly on lock or swaps YouTube videos.
-/// - Re-asserts `MPRemoteCommandCenter` enabled states and `MPNowPlayingInfoCenter` metadata after
-///   background/lock transitions and WebKit `mediaState` bursts, defeating WebKit's internal
-///   `RemoteCommandListenerIOS` whenever WebKit tries to disable `nextTrackCommand` or clear
-///   `nowPlayingInfo`.
+/// - Metadata + remote commands only: NEVER activates `AVAudioSession` or runs a host-process audio
+///   player. A second host renderer (e.g. a silent PCM loop) fights WebKit GPU's audio session and
+///   makes Sink / YouTube playback stall or stutter.
+/// - Re-asserts `MPRemoteCommandCenter` enabled states (and `nowPlayingInfo` only if it was cleared)
+///   after background/lock transitions, since WebKit's `RemoteCommandListenerIOS` may disable
+///   `nextTrackCommand` while a `<video>` locks or reloads.
 /// - Executes remote command callbacks synchronously on `MainActor` inside `MPRemoteCommand`
 ///   targets before returning `.success`, guaranteeing `UIBackgroundTask` acquisition before iOS
 ///   returns from the background remote-control IPC wake.
@@ -69,7 +66,6 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     private var currentArtworkImage: UIImage?
     private var lastNowPlayingSignature: String = ""
     private var authoritativeState: AuthoritativeNowPlayingState?
-    private var ownershipGuardTimer: Timer?
     private var scheduledReassertWorkItems: [DispatchWorkItem] = []
 
     override init() {
@@ -265,34 +261,6 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         )
     }
 
-    /// Publishes an active regular browser tab's media metadata (e.g. `m.youtube.com`) to
-    /// `MPNowPlayingInfoCenter` and claims native playback ownership while playing.
-    func updateBrowserTabNowPlaying(
-        telemetry: ActiveMediaTelemetry,
-        enabled: Bool,
-        force: Bool = false
-    ) {
-        let fallbackTitle = telemetry.sourceURL?.host ?? "Sink Browser"
-        let title = telemetry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? fallbackTitle
-            : telemetry.title
-        let artist = telemetry.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (telemetry.sourceURL?.host ?? "Sink Browser")
-            : telemetry.artist
-        updateAuthoritativeNowPlaying(
-            title: title,
-            artist: artist,
-            album: telemetry.sourceURL?.host ?? "Sink Browser",
-            artworkURL: telemetry.artworkURL,
-            isPlaying: telemetry.isPlaying,
-            currentTime: telemetry.currentTime,
-            duration: telemetry.duration,
-            isSinkOwned: false,
-            enabled: enabled,
-            force: force
-        )
-    }
-
     private func updateAuthoritativeNowPlaying(
         title: String,
         artist: String,
@@ -307,20 +275,13 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     ) {
         if !enabled {
             authoritativeState = nil
-            stopOwnershipGuardTimer()
             if !lastNowPlayingSignature.isEmpty {
                 lastNowPlayingSignature = ""
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             }
-            if isPlaying {
-                AudioSessionManager.shared.claimPlaybackOwnership(forceReactivate: force)
-            } else {
-                AudioSessionManager.shared.stopSilentAudioAnchor()
-            }
             return
         }
 
-        let previousWasPlaying = authoritativeState?.isPlaying == true
         let state = AuthoritativeNowPlayingState(
             title: title,
             artist: artist,
@@ -335,37 +296,15 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         )
         authoritativeState = state
 
-        ensureRemoteControlRegistration()
         ensureTrackSwitchCommandsEnabled()
 
-        if isPlaying {
-            // Claim AVAudioSession + silent PCM anchor whenever playback starts or switches track
-            // so Yandex Music / prior players are immediately evicted from mediaremoted.
-            AudioSessionManager.shared.claimPlaybackOwnership(forceReactivate: force || !previousWasPlaying)
-            startOwnershipGuardTimer()
-        } else {
-            // Keep MPNowPlayingInfoCenter + MPRemoteCommandCenter + AVAudioSession alive when paused
-            // so Lock Screen stays anchored to SinkBrowser; only stop the silent loop when paused.
-            stopOwnershipGuardTimer()
-            AudioSessionManager.shared.stopSilentAudioAnchor()
-        }
-
+        // Metadata-only: never touches AVAudioSession here, so WebKit's GPU audio pipeline is
+        // never re-activated or ducked mid-playback.
         let roundedDur = Int(state.duration.rounded())
         let sig = "\(state.title)|\(state.artist)|\(state.album)|\(state.artworkURL?.absoluteString ?? "")|\(state.isPlaying)|\(roundedDur)|\(state.isSinkOwned)"
-        let liveInfo = MPNowPlayingInfoCenter.default().nowPlayingInfo
-        let liveTitle = liveInfo?[MPMediaItemPropertyTitle] as? String
-        let liveRate = (liveInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue
-        let expectedRate = state.isPlaying ? 1.0 : 0.0
-        let driftedFromSystem = (liveInfo == nil) || (liveTitle != state.title) || (liveRate != expectedRate)
-
-        if force || sig != lastNowPlayingSignature || driftedFromSystem {
+        if force || sig != lastNowPlayingSignature || MPNowPlayingInfoCenter.default().nowPlayingInfo == nil {
             lastNowPlayingSignature = sig
             writeNowPlayingInfo(from: state)
-            if isPlaying && (force || !previousWasPlaying) {
-                // Counter WebKit's RemoteCommandListenerIOS writing its own Now Playing / disabling
-                // nextTrackCommand ~100-500ms after a new <video> starts playing.
-                scheduleOwnershipReasserts(delaysMs: [180, 650])
-            }
         }
 
         if let artworkURL, artworkURL != currentArtworkURL {
@@ -382,17 +321,12 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         ensureRemoteControlRegistration()
         ensureTrackSwitchCommandsEnabled()
 
-        if isAnyMediaPlaying {
-            AudioSessionManager.shared.claimPlaybackOwnership(forceReactivate: false)
-            startOwnershipGuardTimer()
-        }
-
-        if let state = authoritativeState, state.enabled {
+        if let state = authoritativeState, state.enabled, MPNowPlayingInfoCenter.default().nowPlayingInfo == nil {
             writeNowPlayingInfo(from: state)
         }
 
         if isAnyMediaPlaying || isSinkQueueActive {
-            scheduleOwnershipReasserts(delaysMs: [150, 550, 1400])
+            scheduleOwnershipReasserts(delaysMs: [400, 1500])
         }
     }
 
@@ -415,10 +349,8 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     /// Never called on Pause, screen lock, or `didEnterBackground`.
     func clearNowPlaying() {
         cancelScheduledReasserts()
-        stopOwnershipGuardTimer()
         authoritativeState = nil
         lastNowPlayingSignature = ""
-        AudioSessionManager.shared.stopSilentAudioAnchor()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -458,42 +390,11 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     }
 
     private func reassertOwnershipIfNeeded() {
-        ensureRemoteControlRegistration()
         ensureTrackSwitchCommandsEnabled()
-
         guard let state = authoritativeState, state.enabled else { return }
-        if state.isPlaying {
-            AudioSessionManager.shared.ensureSilentAnchorRunningIfNeeded()
-        }
-
-        let liveInfo = MPNowPlayingInfoCenter.default().nowPlayingInfo
-        let liveTitle = liveInfo?[MPMediaItemPropertyTitle] as? String
-        let liveRate = (liveInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue
-        let expectedRate = state.isPlaying ? 1.0 : 0.0
-        if liveInfo == nil || liveTitle != state.title || liveRate != expectedRate {
+        if MPNowPlayingInfoCenter.default().nowPlayingInfo == nil {
             writeNowPlayingInfo(from: state)
         }
-    }
-
-    private func startOwnershipGuardTimer() {
-        guard ownershipGuardTimer == nil else { return }
-        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                guard self.authoritativeState?.isPlaying == true else {
-                    self.stopOwnershipGuardTimer()
-                    return
-                }
-                self.reassertOwnershipIfNeeded()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        ownershipGuardTimer = timer
-    }
-
-    private func stopOwnershipGuardTimer() {
-        ownershipGuardTimer?.invalidate()
-        ownershipGuardTimer = nil
     }
 
     private func cancelScheduledReasserts() {

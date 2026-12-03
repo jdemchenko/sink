@@ -8,11 +8,12 @@ import WebKit
 final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
     nonisolated static let adBlockerBridgeHandlerName = "sinkAdBlockerBridge"
 
-    private static let ruleListID = "bot.grok.sink.browser.adblocker.v4"
+    private static let ruleListID = "bot.grok.sink.browser.adblocker.v5"
     private static let legacyRuleListIDs = [
         "bot.grok.sink.browser.trackers.v1",
         "bot.grok.sink.browser.trackers.v2",
         "bot.grok.sink.browser.trackers.v3",
+        "bot.grok.sink.browser.adblocker.v4",
     ]
 
     private(set) var compiledRuleList: WKContentRuleList?
@@ -33,7 +34,7 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
         let task = Task<WKContentRuleList?, Never> { @MainActor [weak self] in
             guard let self, let store = WKContentRuleListStore.default() else { return nil }
 
-            // Clean up legacy stubs asynchronously so stale v3 rules never linger on disk.
+            // Clean up legacy rule lists asynchronously so stale rules never linger on disk.
             for legacyID in Self.legacyRuleListIDs {
                 try? await store.removeContentRuleList(forIdentifier: legacyID)
             }
@@ -69,10 +70,13 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
         window.__sinkAdBlockerBlockPopups = \(popupsFlag);
         \(adBlockerScriptSource)
         """
+        // Inject into ALL frames (`forMainFrameOnly: false`) so embedded YouTube iframes
+        // also receive ad-stripping & live toggle updates; `AdBlockerScript.js` skips loopback
+        // main frames (`127.0.0.1`/`localhost`) while still protecting child YouTube embeds.
         return WKUserScript(
             source: bootstrap,
             injectionTime: .atDocumentStart,
-            forMainFrameOnly: true,
+            forMainFrameOnly: false,
             in: .page
         )
     }
@@ -80,7 +84,22 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
     func pushSettings(_ settings: BrowserSettings, to webViews: [WKWebView]) {
         let enabled = settings.trackerBlockingEnabled ? "true" : "false"
         let popups = settings.blockPopups ? "true" : "false"
-        let js = "window.__sinkAdBlocker && window.__sinkAdBlocker.setEnabled(\(enabled), \(popups));"
+        // Update top frame (if installed) AND broadcast down to any child iframes (e.g. YouTube embed inside Sink).
+        let js = """
+        (function(){
+          if (window.__sinkAdBlocker && window.__sinkAdBlocker.setEnabled) {
+            window.__sinkAdBlocker.setEnabled(\(enabled), \(popups));
+          }
+          try {
+            var frames = document.querySelectorAll('iframe');
+            for (var i = 0; i < frames.length; i++) {
+              try {
+                frames[i].contentWindow.postMessage({ __sinkAdBlockerCmd: 'setEnabled', enabled: \(enabled), blockPopups: \(popups) }, '*');
+              } catch (e) {}
+            }
+          } catch (e) {}
+        })();
+        """
         for webView in webViews {
             webView.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
         }
@@ -169,7 +188,7 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
         "trigger": {
           "url-filter": "^https?://([^/]+\\.)?(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google\\.com|adservice\\.google\\.ru|imasdk\\.googleapis\\.com|2mdn\\.net)([/?#:]|$)",
           "load-type": ["third-party"],
-          "unless-domain": ["*youtube.com", "*youtu.be", "*youtube-nocookie.com", "*127.0.0.1", "*localhost"]
+          "unless-domain": ["*127.0.0.1", "*localhost"]
         },
         "action": {
           "type": "block"
@@ -285,8 +304,8 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
       },
       {
         "trigger": {
-          "url-filter": "^https?://([^/]+\\.)?youtube\\.com/(api/stats/ads|pagead/|ptracking|get_midroll_info)",
-          "if-domain": ["*youtube.com"]
+          "url-filter": "^https?://([^/]+\\.)?(youtube\\.com|youtube-nocookie\\.com)/(api/stats/ads|api/stats/atr|pagead/|ptracking|get_midroll_info|pcs/activeview)",
+          "if-domain": ["*youtube.com", "*youtube-nocookie.com"]
         },
         "action": {
           "type": "block"
@@ -294,8 +313,17 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
       },
       {
         "trigger": {
-          "url-filter": "^https?://(googleads\\.g\\.doubleclick\\.net|static\\.doubleclick\\.net|ad\\.doubleclick\\.net)/pagead/",
-          "if-domain": ["*youtube.com"]
+          "url-filter": "^https?://([^/]+\\.)?googlevideo\\.com/videoplayback.*[?&](oad|adformat)=",
+          "if-domain": ["*youtube.com", "*youtube-nocookie.com"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://(googleads\\.g\\.doubleclick\\.net|static\\.doubleclick\\.net|ad\\.doubleclick\\.net|pagead2\\.googlesyndication\\.com|tpc\\.googlesyndication\\.com)/",
+          "if-domain": ["*youtube.com", "*youtube-nocookie.com"]
         },
         "action": {
           "type": "block"
@@ -314,11 +342,11 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
       {
         "trigger": {
           "url-filter": ".*",
-          "if-domain": ["*youtube.com"]
+          "if-domain": ["*youtube.com", "*youtube-nocookie.com"]
         },
         "action": {
           "type": "css-display-none",
-          "selector": "ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, ytm-companion-slot, ytm-statement-banner-renderer, ytm-mealbar-promo-renderer, ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-banner-promo-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-video-renderer, ad-slot-renderer, .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-message-container, #player-ads, #masthead-ad, .ytm-promoted-sparkles-text-search-renderer"
+          "selector": "ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, ytm-companion-slot, ytm-companion-ad-renderer, ytm-statement-banner-renderer, ytm-mealbar-promo-renderer, ytm-ad-slot-renderer, ytm-in-feed-ad-layout-renderer, ytm-promoted-sparkles-text-search-renderer, ytm-brand-video-shelf-renderer, ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-banner-promo-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-video-renderer, ad-slot-renderer, .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-message-container, .ytp-ad-player-overlay, .ytp-ad-action-interstitial, .ytp-ad-module, #player-ads, #masthead-ad, ad-badge-view-model"
         }
       }
     ]

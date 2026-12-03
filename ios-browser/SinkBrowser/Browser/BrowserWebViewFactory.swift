@@ -45,10 +45,18 @@ final class BrowserWebViewFactory {
         sinkMessageHandler: WKScriptMessageHandler,
         sinkBridgeScriptSource: String
     ) -> WKWebView {
-        // Sink's own embedded WebView runs local embedded Sink SPA + YouTube IFrame without tracker rules
-        // interfering with YouTube embed initialization or Telegram login widgets.
+        // Sink's embedded WebView runs local loopback SPA + YouTube IFrame.
+        // We skip WKContentRuleList on the loopback WebView itself so `iframe_api` and local assets
+        // never hit rule interference, while injecting `AdBlockerScript.js` (all frames) so child
+        // YouTube embed iframes strip pre-roll/mid-roll ads when ad blocking is enabled in Settings.
         let config = makeBaseConfiguration(isPrivate: false, settings: settings, includeContentBlocker: false)
         let controller = config.userContentController
+
+        controller.addUserScript(contentBlocker.makeAdBlockerUserScript(settings: settings))
+        controller.add(
+            WeakScriptMessageHandler(delegate: contentBlocker),
+            name: ContentBlockerManager.adBlockerBridgeHandlerName
+        )
 
         let bridgeScript = WKUserScript(
             source: sinkBridgeScriptSource,
@@ -64,11 +72,15 @@ final class BrowserWebViewFactory {
         return webView
     }
 
-    func applyContentBlockerState(settings: BrowserSettings, to webViews: [WKWebView]) {
-        contentBlocker.pushSettings(settings, to: webViews)
+    func applyContentBlockerState(
+        settings: BrowserSettings,
+        to browserWebViews: [WKWebView],
+        scriptTargetWebViews: [WKWebView]? = nil
+    ) {
+        contentBlocker.pushSettings(settings, to: scriptTargetWebViews ?? browserWebViews)
         let enabled = settings.trackerBlockingEnabled
         if let ruleList = contentBlocker.compiledRuleList {
-            for webView in webViews {
+            for webView in browserWebViews {
                 let controller = webView.configuration.userContentController
                 controller.remove(ruleList)
                 if enabled {
@@ -79,7 +91,7 @@ final class BrowserWebViewFactory {
             Task { @MainActor [weak self] in
                 guard let self, let compiled = await self.contentBlocker.prepareRuleListIfNeeded() else { return }
                 guard settings.trackerBlockingEnabled else { return }
-                for webView in webViews {
+                for webView in browserWebViews {
                     let controller = webView.configuration.userContentController
                     controller.remove(compiled)
                     controller.add(compiled)

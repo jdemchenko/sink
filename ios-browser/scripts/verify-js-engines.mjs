@@ -1085,35 +1085,83 @@ try {
       const fetchRes = await fetch('https://m.youtube.com/youtubei/v1/player', { method: 'POST' })
       const fetchJson = await fetchRes.json()
 
+      // Verify mobile YouTube deep singleColumnWatchNextResults JSON.parse stripping (depth 10)
+      const mobileParsed = JSON.parse(JSON.stringify({
+        contents: {
+          singleColumnWatchNextResults: {
+            results: {
+              results: {
+                contents: [
+                  {
+                    itemSectionRenderer: {
+                      contents: [
+                        { adSlotRenderer: { id: 'mobile-feed-ad' } },
+                        { compactVideoRenderer: { videoId: 'keep1' } },
+                      ],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        adBreakParams: 'midroll-params',
+      }))
+      const mobileFeedItems = mobileParsed.contents.singleColumnWatchNextResults.results.results.contents[0].itemSectionRenderer.contents
+
+      // Verify XMLHttpRequest stripping for YouTube Innertube responses
+      const xhrParsed = await new Promise((resolve) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('POST', 'https://m.youtube.com/youtubei/v1/player')
+        xhr.onload = () => resolve(JSON.parse(xhr.responseText))
+        xhr.send()
+      })
+
       const blockedPopup = window.open('https://popads.net/pop')
       const allowedPopup = window.open('https://example.com/ok')
 
-      await wait(450)
+      await wait(220)
       const promoDisplayWhenOn = window.getComputedStyle(document.getElementById('promo')).display
       const videoMutedDuringAd = vid.muted
+      const playbackRateDuringAd = vid.playbackRate
       const skipClicked = Boolean(window.__skipClicked)
 
-      // Clear ad-showing and verify mute is restored
+      // Clear ad-showing and verify mute + playbackRate are restored
       document.getElementById('movie_player').classList.remove('ad-showing')
-      await wait(420)
+      await wait(220)
       const videoMutedAfterAd = vid.muted
+      const playbackRateAfterAd = vid.playbackRate
 
-      // Toggle ad blocker OFF live and verify cosmetic style is removed
-      window.__sinkAdBlocker.setEnabled(false)
+      // Toggle ad blocker OFF via postMessage (same path Settings toggle uses for child frames)
+      window.postMessage({ __sinkAdBlockerCmd: 'setEnabled', enabled: false, blockPopups: false }, '*')
+      await wait(60)
       const promoDisplayWhenOff = window.getComputedStyle(document.getElementById('promo')).display
+      const enabledAfterToggleOff = window.__sinkAdBlocker.isEnabled()
+
+      // Toggle back ON and verify cosmetic CSS re-attaches
+      window.__sinkAdBlocker.setEnabled(true, true)
+      const promoDisplayWhenBackOn = window.getComputedStyle(document.getElementById('promo')).display
 
       return {
         initAdsLeft: window.ytInitialPlayerResponse?.adPlacements?.length ?? -1,
         fetchAdsLeft: (fetchJson.adPlacements?.length ?? 0) + (fetchJson.playerAds?.length ?? 0) + (fetchJson.adSlots?.length ?? 0),
         fetchTitle: fetchJson.videoDetails?.title,
+        mobileFeedItemsCount: mobileFeedItems.length,
+        mobileFeedKeptId: mobileFeedItems[0]?.compactVideoRenderer?.videoId,
+        mobileAdBreakParamsLeft: Boolean(mobileParsed.adBreakParams),
+        xhrAdsLeft: (xhrParsed.adPlacements?.length ?? 0) + (xhrParsed.playerAds?.length ?? 0),
         blockedPopupWasNull: blockedPopup === null,
         allowedPopupOpened: allowedPopup !== null && window.__openedUrls.includes('https://example.com/ok'),
         seekedTo,
         skipClicked,
         videoMutedDuringAd,
+        playbackRateDuringAd,
         videoMutedAfterAd,
+        playbackRateAfterAd,
         promoDisplayWhenOn,
         promoDisplayWhenOff,
+        promoDisplayWhenBackOn,
+        enabledAfterToggleOff,
         totalReportedBlocked: window.__adMsgs.reduce((acc, m) => acc + (m.count || 0), 0),
       }
     })
@@ -1122,14 +1170,22 @@ try {
     assert.equal(adAudit.initAdsLeft, 0, 'ytInitialPlayerResponse adPlacements MUST be stripped')
     assert.equal(adAudit.fetchAdsLeft, 0, 'YouTube /youtubei/v1/player ads MUST be stripped')
     assert.equal(adAudit.fetchTitle, 'Real Video', 'YouTube videoDetails MUST stay intact')
+    assert.equal(adAudit.mobileFeedItemsCount, 1, 'Mobile singleColumnWatchNextResults adSlotRenderer MUST be pruned')
+    assert.equal(adAudit.mobileFeedKeptId, 'keep1', 'Real mobile video renderer MUST stay intact')
+    assert.equal(adAudit.mobileAdBreakParamsLeft, false, 'adBreakParams MUST be stripped')
+    assert.equal(adAudit.xhrAdsLeft, 0, 'XHR YouTube /youtubei/v1/player ads MUST be stripped')
     assert.equal(adAudit.blockedPopupWasNull, true, 'Ad pop-under window.open MUST be blocked')
     assert.equal(adAudit.allowedPopupOpened, true, 'Normal window.open MUST still work')
     assert.ok(adAudit.seekedTo > 14, 'In-player YouTube ad MUST fast-forward to end')
     assert.equal(adAudit.skipClicked, true, 'Skip Ad button MUST be clicked automatically')
     assert.equal(adAudit.videoMutedDuringAd, true, 'In-player ad MUST be muted')
+    assert.equal(adAudit.playbackRateDuringAd, 16, 'In-player ad MUST accelerate to 16x')
     assert.equal(adAudit.videoMutedAfterAd, false, 'Original mute state MUST restore after ad ends')
+    assert.equal(adAudit.playbackRateAfterAd, 1, 'Original playbackRate MUST restore after ad ends')
     assert.equal(adAudit.promoDisplayWhenOn, 'none', 'YouTube promoted banner MUST be hidden when enabled')
+    assert.equal(adAudit.enabledAfterToggleOff, false, 'postMessage setEnabled(false) MUST disable ad blocker live')
     assert.notEqual(adAudit.promoDisplayWhenOff, 'none', 'Cosmetic CSS MUST detach immediately when disabled')
+    assert.equal(adAudit.promoDisplayWhenBackOn, 'none', 'Cosmetic CSS MUST re-attach when re-enabled')
     assert.ok(adAudit.totalReportedBlocked >= 4, `Blocked ad count must report to Swift (got ${adAudit.totalReportedBlocked})`)
 
     // Localhost exemption: AdBlockerScript must NOT activate on 127.0.0.1 Sink SPA

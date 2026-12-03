@@ -102,7 +102,8 @@ final class AppCoordinator: ObservableObject {
             _ = await self.contentBlocker.prepareRuleListIfNeeded()
             self.webViewFactory.applyContentBlockerState(
                 settings: self.settings,
-                to: self.tabManager.allActiveWebViews
+                to: self.tabManager.allActiveWebViews,
+                scriptTargetWebViews: self.allWebViewsIncludingSink
             )
         }
     }
@@ -116,7 +117,7 @@ final class AppCoordinator: ObservableObject {
             self?.settings.blockedTrackersCount += count
         }
 
-        // Propagate Background Audio & Content Blocker settings live to open WKWebViews
+        // Propagate Background Audio & Content Blocker settings live to open WKWebViews (including Sink embeds)
         settings.objectWillChange
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
             .sink { [weak self] _ in
@@ -124,7 +125,8 @@ final class AppCoordinator: ObservableObject {
                 self.mediaEngine.pushSettings(self.settings, to: self.allWebViewsIncludingSink)
                 self.webViewFactory.applyContentBlockerState(
                     settings: self.settings,
-                    to: self.tabManager.allActiveWebViews
+                    to: self.tabManager.allActiveWebViews,
+                    scriptTargetWebViews: self.allWebViewsIncludingSink
                 )
             }
             .store(in: &cancellables)

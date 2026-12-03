@@ -1,10 +1,12 @@
 // AdBlockerScript.js
-// Injected into regular/private browsing WKWebViews at document start (never into Sink's loopback SPA).
+// Injected into all frames at document start (skips Sink's own 127.0.0.1 / localhost SPA main frame,
+// while protecting regular tabs AND embedded YouTube iframes).
 // Complements native WKContentRuleList with:
-//   1. YouTube pre-roll / mid-roll / feed ad stripping (ytInitialPlayerResponse + fetch JSON)
-//   2. YouTube in-player ad mute + fast-forward + auto-skip fallback
+//   1. YouTube pre-roll / mid-roll / feed ad stripping (ytInitialPlayerResponse, ytInitialData,
+//      JSON.parse, fetch, XMLHttpRequest — desktop + mobile m.youtube.com structures)
+//   2. YouTube in-player ad mute + 16x fast-forward + instant seek + MutationObserver auto-skip
 //   3. Pop-under / ad-network window.open blocking
-//   4. Live toggleable cosmetic style sheet + blocked-item telemetry to Swift
+//   4. Live toggleable cosmetic style sheet + cross-frame Settings sync + blocked-item telemetry
 (() => {
   'use strict';
 
@@ -53,7 +55,12 @@
   ];
 
   function isYouTubeHost() {
-    return host === 'youtube.com' || host.endsWith('.youtube.com');
+    return (
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host === 'youtube-nocookie.com' ||
+      host.endsWith('.youtube-nocookie.com')
+    );
   }
 
   function matchesAdHost(urlStr) {
@@ -108,7 +115,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 2. YouTube JSON ad-payload stripping (ytInitialPlayerResponse + fetch)
+  // 2. YouTube JSON ad-payload stripping (desktop + mobile m.youtube.com + embeds)
   // ---------------------------------------------------------------------------
   const AD_RENDERER_KEYS = new Set([
     'adSlotRenderer',
@@ -123,10 +130,46 @@
     'inFeedAdLayoutRenderer',
     'bannerPromoRenderer',
     'primetimePromoRenderer',
+    'compactPromotedVideoRenderer',
+    'compactPromotedItemRenderer',
+    'brandVideoSingletonRenderer',
+    'brandVideoShelfRenderer',
+    'adVideoRenderer',
+    'bkaEnforcementMessageViewModel',
+  ]);
+
+  const TRAVERSE_KEYS = new Set([
+    'contents',
+    'content',
+    'items',
+    'tabs',
+    'tabRenderer',
+    'results',
+    'header',
+    'footer',
+    'sectionListRenderer',
+    'itemSectionRenderer',
+    'richGridRenderer',
+    'richSectionRenderer',
+    'richItemRenderer',
+    'twoColumnBrowseResultsRenderer',
+    'twoColumnWatchNextResults',
+    'singleColumnBrowseResultsRenderer',
+    'singleColumnWatchNextResults',
+    'secondaryResults',
+    'continuationItems',
+    'onResponseReceivedEndpoints',
+    'onResponseReceivedActions',
+    'appendContinuationItemsAction',
+    'reloadContinuationItemsCommand',
+    'playerOverlays',
+    'engagementPanels',
+    'auxiliaryUi',
+    'messageRenderers',
   ]);
 
   function pruneFeedAds(node, depth) {
-    if (!node || typeof node !== 'object' || depth > 7) return 0;
+    if (!node || typeof node !== 'object' || depth > 14) return 0;
     let removed = 0;
     if (Array.isArray(node)) {
       for (let i = node.length - 1; i >= 0; i--) {
@@ -156,7 +199,7 @@
       if (AD_RENDERER_KEYS.has(k)) {
         delete node[k];
         removed += 1;
-      } else if (k === 'contents' || k === 'items' || k === 'tabs' || k === 'sectionListRenderer' || k === 'itemSectionRenderer' || k === 'richGridRenderer' || k === 'richItemRenderer' || k === 'twoColumnBrowseResultsRenderer' || k === 'twoColumnWatchNextResults' || k === 'secondaryResults') {
+      } else if (TRAVERSE_KEYS.has(k)) {
         removed += pruneFeedAds(node[k], depth + 1);
       }
     }
@@ -182,14 +225,74 @@
       delete payload.adBreakHeartbeatParams;
       stripped += 1;
     }
+    if (payload.adBreakParams) {
+      delete payload.adBreakParams;
+      stripped += 1;
+    }
     stripped += pruneFeedAds(payload, 0);
     return stripped;
+  }
+
+  function looksLikeYouTubeAdPayload(obj) {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
+    return Boolean(
+      obj.adPlacements ||
+        obj.playerAds ||
+        obj.adSlots ||
+        obj.adBreakHeartbeatParams ||
+        obj.adBreakParams ||
+        obj.contents?.singleColumnBrowseResultsRenderer ||
+        obj.contents?.singleColumnWatchNextResults ||
+        obj.contents?.twoColumnBrowseResultsRenderer ||
+        obj.contents?.twoColumnWatchNextResults ||
+        obj.onResponseReceivedEndpoints ||
+        obj.onResponseReceivedActions ||
+        obj.auxiliaryUi?.messageRenderers?.bkaEnforcementMessageViewModel
+    );
+  }
+
+  function isYouTubeApiUrl(url) {
+    if (!url || typeof url !== 'string') return false;
+    return (
+      url.includes('/youtubei/v1/player') ||
+      url.includes('/youtubei/v1/next') ||
+      url.includes('/youtubei/v1/browse') ||
+      url.includes('/youtubei/v1/search') ||
+      url.includes('/youtubei/v1/reel/reel_item_watch') ||
+      url.includes('/get_video_info')
+    );
+  }
+
+  let inAdState = false;
+  let savedMuted = false;
+  let savedPlaybackRate = 1;
+  let lastSkippedSrc = '';
+
+  function restoreVideoAfterAd(video) {
+    if (!inAdState) return;
+    inAdState = false;
+    lastSkippedSrc = '';
+    if (!video) return;
+    try {
+      if (video.playbackRate !== savedPlaybackRate) {
+        video.playbackRate = savedPlaybackRate || 1;
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (video.muted !== savedMuted) {
+        video.muted = savedMuted;
+      }
+    } catch {
+      /* ignore */
+    }
   }
 
   function installYouTubeGuards() {
     if (!isYouTubeHost()) return;
 
-    // Trap ytInitialPlayerResponse & ytInitialData assignments
+    // 2a. Trap ytInitialPlayerResponse & ytInitialData assignments
     const trapGlobal = (propName) => {
       let currentVal = window[propName];
       if (currentVal && state.enabled) {
@@ -219,7 +322,25 @@
     trapGlobal('ytInitialPlayerResponse');
     trapGlobal('ytInitialData');
 
-    // Intercept YouTube Innertube player/next/browse JSON responses
+    // 2b. Hook JSON.parse — mobile YouTube (m.youtube.com) parses inline player/feed payloads
+    // and res.text()/XHR responses through JSON.parse directly.
+    const origJSONParse = JSON.parse;
+    if (typeof origJSONParse === 'function') {
+      JSON.parse = function sinkAdBlockJSONParse() {
+        const parsed = origJSONParse.apply(this, arguments);
+        if (state.enabled && looksLikeYouTubeAdPayload(parsed)) {
+          try {
+            const n = stripYouTubeAds(parsed);
+            if (n > 0) reportBlocked(n, 'yt-json');
+          } catch {
+            /* never break JSON.parse */
+          }
+        }
+        return parsed;
+      };
+    }
+
+    // 2c. Intercept YouTube Innertube fetch JSON responses
     const origFetch = window.fetch;
     if (typeof origFetch === 'function') {
       window.fetch = async function sinkAdBlockFetch(input) {
@@ -227,21 +348,30 @@
         if (!state.enabled) return res;
         try {
           const url = typeof input === 'string' ? input : (input && input.url) || '';
-          if (
-            url.includes('/youtubei/v1/player') ||
-            url.includes('/youtubei/v1/next') ||
-            url.includes('/youtubei/v1/browse')
-          ) {
+          if (isYouTubeApiUrl(url)) {
             const ct = (res.headers && res.headers.get('content-type')) || '';
-            if (ct.includes('application/json')) {
+            if (
+              ct.includes('application/json') ||
+              ct.includes('text/plain') ||
+              ct.includes('text/javascript')
+            ) {
               const cloned = res.clone();
-              const data = await cloned.json();
+              let text = await cloned.text();
+              let prefix = '';
+              if (text.startsWith(")]}'")) {
+                const nl = text.indexOf('\n');
+                if (nl !== -1) {
+                  prefix = text.slice(0, nl + 1);
+                  text = text.slice(nl + 1);
+                }
+              }
+              const data = origJSONParse(text);
               const n = stripYouTubeAds(data);
               if (n > 0) {
                 reportBlocked(n, 'yt-fetch');
                 const headers = new Headers(res.headers);
                 headers.delete('content-length');
-                return new Response(JSON.stringify(data), {
+                return new Response(prefix + JSON.stringify(data), {
                   status: res.status,
                   statusText: res.statusText,
                   headers,
@@ -256,34 +386,128 @@
       };
     }
 
-    // In-player fallback skipper if a pre-roll/mid-roll slips past payload stripping
-    let inAdState = false;
-    let savedMuted = false;
-    let lastSkippedSrc = '';
+    // 2d. Intercept XMLHttpRequest for legacy / embedded YouTube player calls
+    const XHRProto = window.XMLHttpRequest && window.XMLHttpRequest.prototype;
+    if (XHRProto && typeof XHRProto.open === 'function') {
+      const origOpen = XHRProto.open;
+      const respTextDesc = Object.getOwnPropertyDescriptor(XHRProto, 'responseText');
+      const respDesc = Object.getOwnPropertyDescriptor(XHRProto, 'response');
 
-    window.setInterval(() => {
-      if (!state.enabled) return;
+      XHRProto.open = function sinkAdBlockXhrOpen(method, url) {
+        this.__sinkAdUrl = typeof url === 'string' ? url : String(url || '');
+        this.__sinkAdCleaned = null;
+        return origOpen.apply(this, arguments);
+      };
+
+      const cleanXhrResponse = (xhr, raw) => {
+        if (!state.enabled || !isYouTubeApiUrl(xhr.__sinkAdUrl)) return raw;
+        if (xhr.__sinkAdCleaned !== null && xhr.__sinkAdCleaned !== undefined) {
+          return xhr.__sinkAdCleaned;
+        }
+        if (typeof raw !== 'string' || raw.length < 2) return raw;
+        try {
+          let text = raw;
+          let prefix = '';
+          if (text.startsWith(")]}'")) {
+            const nl = text.indexOf('\n');
+            if (nl !== -1) {
+              prefix = text.slice(0, nl + 1);
+              text = text.slice(nl + 1);
+            }
+          }
+          const data = origJSONParse(text);
+          const n = stripYouTubeAds(data);
+          if (n > 0) {
+            reportBlocked(n, 'yt-xhr');
+            xhr.__sinkAdCleaned = prefix + JSON.stringify(data);
+            return xhr.__sinkAdCleaned;
+          }
+        } catch {
+          /* ignore */
+        }
+        xhr.__sinkAdCleaned = raw;
+        return raw;
+      };
+
+      if (respTextDesc && typeof respTextDesc.get === 'function') {
+        try {
+          Object.defineProperty(XHRProto, 'responseText', {
+            configurable: true,
+            get() {
+              const raw = respTextDesc.get.call(this);
+              return cleanXhrResponse(this, raw);
+            },
+          });
+        } catch {
+          /* ignore */
+        }
+      }
+      if (respDesc && typeof respDesc.get === 'function') {
+        try {
+          Object.defineProperty(XHRProto, 'response', {
+            configurable: true,
+            get() {
+              const raw = respDesc.get.call(this);
+              if (typeof raw === 'string') return cleanXhrResponse(this, raw);
+              if (state.enabled && isYouTubeApiUrl(this.__sinkAdUrl) && raw && typeof raw === 'object') {
+                const n = stripYouTubeAds(raw);
+                if (n > 0) reportBlocked(n, 'yt-xhr');
+              }
+              return raw;
+            },
+          });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    // 2e. Fast in-player ad skipper (MutationObserver + 120ms poll fallback)
+    const SKIP_SELECTORS = [
+      '.ytp-skip-ad-button',
+      '.ytp-ad-skip-button',
+      '.ytp-ad-skip-button-modern',
+      '.ytp-ad-skip-button-slot button',
+      '.ytp-ad-skip-button-container button',
+      '[id^="skip-button"] button',
+      '.ytp-ad-overlay-close-button',
+      '.ytp-ad-survey-answer-button',
+    ];
+
+    function sweepInPlayerAds() {
       const playerEl =
         document.querySelector('#movie_player') ||
         document.querySelector('.html5-video-player');
       if (!playerEl) return;
 
+      const video = playerEl.querySelector('video');
+      if (!state.enabled) {
+        restoreVideoAfterAd(video);
+        return;
+      }
+
       const isShowingAd =
         playerEl.classList.contains('ad-showing') ||
-        playerEl.classList.contains('ad-interrupting');
-      const video = playerEl.querySelector('video');
+        playerEl.classList.contains('ad-interrupting') ||
+        Boolean(playerEl.querySelector('.ytp-ad-player-overlay, .ytp-ad-preview-container'));
 
       if (isShowingAd) {
         if (!inAdState) {
           inAdState = true;
           savedMuted = video ? Boolean(video.muted) : false;
+          savedPlaybackRate = video && Number.isFinite(video.playbackRate) && video.playbackRate > 0 && video.playbackRate <= 4 ? video.playbackRate : 1;
         }
         if (video) {
           if (!video.muted) video.muted = true;
+          try {
+            if (video.playbackRate < 16) video.playbackRate = 16;
+          } catch {
+            /* ignore */
+          }
           if (
             Number.isFinite(video.duration) &&
             video.duration > 0.25 &&
-            video.currentTime < video.duration - 0.15
+            video.currentTime < video.duration - 0.1
           ) {
             try {
               video.currentTime = video.duration - 0.05;
@@ -297,15 +521,8 @@
             reportBlocked(1, 'yt-video-ad');
           }
         }
-        const skipSelectors = [
-          '.ytp-ad-skip-button',
-          '.ytp-ad-skip-button-modern',
-          '.ytp-skip-ad-button',
-          '.ytp-ad-skip-button-slot button',
-          '.ytp-ad-overlay-close-button',
-        ];
-        for (let i = 0; i < skipSelectors.length; i++) {
-          const btn = document.querySelector(skipSelectors[i]);
+        for (let i = 0; i < SKIP_SELECTORS.length; i++) {
+          const btn = document.querySelector(SKIP_SELECTORS[i]);
           if (btn && typeof btn.click === 'function') {
             try {
               btn.click();
@@ -315,13 +532,41 @@
           }
         }
       } else if (inAdState) {
-        inAdState = false;
-        lastSkippedSrc = '';
-        if (video && video.muted !== savedMuted) {
-          video.muted = savedMuted;
-        }
+        restoreVideoAfterAd(video);
       }
-    }, 350);
+    }
+
+    let observedPlayer = null;
+    let playerObserver = null;
+    function ensurePlayerObserver() {
+      const playerEl =
+        document.querySelector('#movie_player') ||
+        document.querySelector('.html5-video-player');
+      if (!playerEl || playerEl === observedPlayer) return;
+      observedPlayer = playerEl;
+      if (playerObserver) playerObserver.disconnect();
+      if (typeof MutationObserver === 'function') {
+        playerObserver = new MutationObserver(sweepInPlayerAds);
+        playerObserver.observe(playerEl, {
+          attributes: true,
+          attributeFilter: ['class'],
+          childList: true,
+          subtree: false,
+        });
+      }
+      sweepInPlayerAds();
+    }
+
+    window.setInterval(() => {
+      ensurePlayerObserver();
+      sweepInPlayerAds();
+    }, 120);
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', ensurePlayerObserver, { once: true });
+    } else {
+      ensurePlayerObserver();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -350,8 +595,13 @@
     'ytm-promoted-sparkles-web-renderer',
     'ytm-promoted-video-renderer',
     'ytm-companion-slot',
+    'ytm-companion-ad-renderer',
     'ytm-statement-banner-renderer',
     'ytm-mealbar-promo-renderer',
+    'ytm-ad-slot-renderer',
+    'ytm-in-feed-ad-layout-renderer',
+    'ytm-promoted-sparkles-text-search-renderer',
+    'ytm-brand-video-shelf-renderer',
     'ytd-ad-slot-renderer',
     'ytd-promoted-sparkles-web-renderer',
     'ytd-display-ad-renderer',
@@ -361,9 +611,13 @@
     'ytd-in-feed-ad-layout-renderer',
     'ytd-promoted-video-renderer',
     'ad-slot-renderer',
+    'ad-badge-view-model',
     '.ytp-ad-overlay-container',
     '.ytp-ad-text-overlay',
     '.ytp-ad-message-container',
+    '.ytp-ad-player-overlay',
+    '.ytp-ad-action-interstitial',
+    '.ytp-ad-module',
     '#player-ads',
     '#masthead-ad',
   ].join(', ') + ' { display: none !important; }';
@@ -385,6 +639,42 @@
     target.appendChild(style);
   }
 
+  function setEnabled(enabled, blockPopups) {
+    state.enabled = Boolean(enabled);
+    if (typeof blockPopups === 'boolean') {
+      state.blockPopups = blockPopups;
+    }
+    if (!state.enabled) {
+      const playerEl =
+        document.querySelector('#movie_player') ||
+        document.querySelector('.html5-video-player');
+      restoreVideoAfterAd(playerEl ? playerEl.querySelector('video') : null);
+    }
+    syncCosmeticStyle();
+    // Forward live toggle state to child iframes (e.g. YouTube embed inside regular page)
+    try {
+      const iframes = document.querySelectorAll('iframe');
+      for (let i = 0; i < iframes.length; i++) {
+        try {
+          iframes[i].contentWindow?.postMessage(
+            { __sinkAdBlockerCmd: 'setEnabled', enabled: state.enabled, blockPopups: state.blockPopups },
+            '*'
+          );
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  window.addEventListener('message', (ev) => {
+    const data = ev && ev.data;
+    if (!data || data.__sinkAdBlockerCmd !== 'setEnabled') return;
+    setEnabled(data.enabled, data.blockPopups);
+  });
+
   installYouTubeGuards();
 
   if (document.readyState === 'loading') {
@@ -394,13 +684,7 @@
   }
 
   window.__sinkAdBlocker = {
-    setEnabled: (enabled, blockPopups) => {
-      state.enabled = Boolean(enabled);
-      if (typeof blockPopups === 'boolean') {
-        state.blockPopups = blockPopups;
-      }
-      syncCosmeticStyle();
-    },
+    setEnabled,
     isEnabled: () => state.enabled,
     stripYouTubeAds,
   };

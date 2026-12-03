@@ -152,8 +152,8 @@
       isPlaying,
     };
 
-    // Update metadata immediately on track/play/artwork/duration change, and throttle position updates to every 5s.
-    const bucket = Math.floor(position / 5);
+    // Update metadata immediately on track/play/artwork/duration change or seek jumps, and throttle steady ticks to 2s.
+    const bucket = Math.floor(position / 2);
     const key = `${trackId}|${meta.title}|${meta.artist}|${meta.artworkUrl}|${duration}|${isPlaying}|${bucket}`;
     if (key === lastMetadataKey) return;
     lastMetadataKey = key;
@@ -446,9 +446,10 @@
 
     seekTo: (seconds) => {
       const val = Math.max(0, Number(seconds) || 0);
+      lastMetadataKey = '';
       if (window.__sinkApp) {
         const ok = window.__sinkApp.seekTo(val);
-        scheduleEmit(40);
+        scheduleEmit(25);
         return ok;
       }
       const input = document.querySelector('.player-chrome__scrub-input');

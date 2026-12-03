@@ -1325,6 +1325,158 @@ try {
     assert.equal(coldAudit.firstHost, 'https://www.youtube.com', 'Primary YouTube embed host MUST be www.youtube.com')
     assert.equal(coldAudit.secondHost, 'https://www.youtube-nocookie.com', 'Error 153 MUST trigger in-app fallback to youtube-nocookie.com')
     assert.equal(coldAudit.bigPlayClicked, true, 'kickIframePlay MUST click .ytp-large-play-button inside child YouTube iframe')
+
+    // -----------------------------------------------------------------------
+    // Test 11: Lock Screen timeline scrubbing (seekto + setPositionState) while
+    // strictly keeping previoustrack/nexttrack as track switch (NEVER ±10s)
+    // across both regular web pages and cross-frame Sink + YouTube iframe
+    // -----------------------------------------------------------------------
+    const scrubPage = await browser.newPage()
+    await scrubPage.route('https://scrub-child.test/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html><body>
+          <video id="childVid"></video>
+          <script>
+            const cv = document.getElementById('childVid');
+            let ct = 10;
+            Object.defineProperty(cv, 'duration', { configurable: true, get: () => 240 });
+            Object.defineProperty(cv, 'currentTime', {
+              configurable: true,
+              get: () => ct,
+              set: (val) => { ct = val; },
+            });
+            Object.defineProperty(cv, 'paused', { configurable: true, get: () => false });
+            Object.defineProperty(cv, 'ended', { configurable: true, get: () => false });
+            Object.defineProperty(cv, 'readyState', { configurable: true, get: () => 4 });
+            window.addEventListener('message', (ev) => {
+              if (ev.data && ev.data.__runChildSeekTo) {
+                window.__capturedHandlers.seekto({ action: 'seekto', seekTime: ev.data.__runChildSeekTo });
+                window.parent.postMessage({
+                  __childScrubReply: true,
+                  childTime: ct,
+                  seekBackNull: window.__capturedHandlers.seekbackward === null,
+                  seekFwdNull: window.__capturedHandlers.seekforward === null,
+                  hasPrev: typeof window.__capturedHandlers.previoustrack === 'function',
+                  hasNext: typeof window.__capturedHandlers.nexttrack === 'function',
+                  hasSeekTo: typeof window.__capturedHandlers.seekto === 'function',
+                  lastPosState: window.__lastPosState,
+                }, '*');
+              }
+            });
+          </script>
+        </body></html>`,
+      })
+    })
+    await scrubPage.route('https://scrub-parent.test/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html><body>
+          <video id="topVid"></video>
+          <iframe id="ytChild" src="https://scrub-child.test/embed"></iframe>
+        </body></html>`,
+      })
+    })
+    await scrubPage.addInitScript(
+      ({ mediaSrc }) => {
+        window.__capturedHandlers = {}
+        window.__lastPosState = null
+        if (navigator.mediaSession) {
+          const proto = Object.getPrototypeOf(navigator.mediaSession)
+          proto.setActionHandler = function (action, handler) {
+            window.__capturedHandlers[action] = handler
+          }
+          navigator.mediaSession.setPositionState = function (st) {
+            window.__lastPosState = st
+          }
+        }
+        eval(mediaSrc)
+      },
+      { mediaSrc: mediaScript },
+    )
+    await scrubPage.goto('https://scrub-parent.test/', { waitUntil: 'load' })
+    const scrubAudit = await scrubPage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const topVid = document.getElementById('topVid')
+      let topTime = 5
+      let topPaused = false
+      Object.defineProperty(topVid, 'duration', { configurable: true, get: () => 200 })
+      Object.defineProperty(topVid, 'currentTime', {
+        configurable: true,
+        get: () => topTime,
+        set: (v) => { topTime = v },
+      })
+      Object.defineProperty(topVid, 'paused', { configurable: true, get: () => topPaused })
+      Object.defineProperty(topVid, 'ended', { configurable: true, get: () => false })
+      Object.defineProperty(topVid, 'readyState', { configurable: true, get: () => 4 })
+
+      // Site attempts to install ±10s seekbackward/seekforward AND clear seekto
+      navigator.mediaSession.setActionHandler('seekbackward', () => {})
+      navigator.mediaSession.setActionHandler('seekforward', () => {})
+      navigator.mediaSession.setActionHandler('seekto', null)
+
+      // 1. Regular page Lock Screen scrub via seekto handler
+      window.__capturedHandlers.seekto({ action: 'seekto', seekTime: 73.5 })
+      const regularSeekTime = topTime
+      const regularPosAfterSeek = window.__lastPosState
+
+      // Pause event should publish playbackRate: 0 on Lock Screen
+      topPaused = true
+      topVid.dispatchEvent(new Event('pause'))
+      const posAfterPause = window.__lastPosState
+
+      // 2. Cross-frame Sink seek forwarding from child YouTube iframe -> parent __sinkExtension.seekTo
+      let parentSeekReceived = null
+      window.__sinkExtension = {
+        seekTo: (sec) => { parentSeekReceived = sec; return true },
+        nextTrack: () => true,
+        prevTrack: () => true,
+      }
+      const childReply = await new Promise((resolve) => {
+        const onMsg = (ev) => {
+          if (ev.data && ev.data.__childScrubReply) {
+            window.removeEventListener('message', onMsg)
+            resolve(ev.data)
+          }
+        }
+        window.addEventListener('message', onMsg)
+        document.getElementById('ytChild').contentWindow.postMessage({ __runChildSeekTo: 92 }, '*')
+        setTimeout(() => resolve(null), 600)
+      })
+      await wait(60)
+
+      return {
+        topSeekBackNull: window.__capturedHandlers.seekbackward === null,
+        topSeekFwdNull: window.__capturedHandlers.seekforward === null,
+        topHasPrev: typeof window.__capturedHandlers.previoustrack === 'function',
+        topHasNext: typeof window.__capturedHandlers.nexttrack === 'function',
+        topHasSeekTo: typeof window.__capturedHandlers.seekto === 'function',
+        regularSeekTime,
+        regularPosAfterSeek,
+        posAfterPause,
+        childReply,
+        parentSeekReceived,
+      }
+    })
+    await scrubPage.close()
+
+    assert.equal(scrubAudit.topSeekBackNull, true, 'seekbackward MUST stay null (never ±10s)')
+    assert.equal(scrubAudit.topSeekFwdNull, true, 'seekforward MUST stay null (never ±10s)')
+    assert.equal(scrubAudit.topHasPrev, true, 'previoustrack MUST stay registered for track switching')
+    assert.equal(scrubAudit.topHasNext, true, 'nexttrack MUST stay registered for track switching')
+    assert.equal(scrubAudit.topHasSeekTo, true, 'seekto MUST stay registered for Lock Screen scrubbing')
+    assert.equal(scrubAudit.regularSeekTime, 73.5, 'Lock Screen seekto MUST scrub <video>.currentTime')
+    assert.equal(scrubAudit.regularPosAfterSeek?.position, 73.5, 'setPositionState MUST report scrubbed position')
+    assert.equal(scrubAudit.posAfterPause?.playbackRate, 0, 'Paused state MUST publish playbackRate 0 on Lock Screen')
+    assert.ok(scrubAudit.childReply, 'Child YouTube iframe MUST respond to seekto')
+    assert.equal(scrubAudit.childReply.childTime, 92, 'Child iframe <video> MUST seek immediately to 92s')
+    assert.equal(scrubAudit.childReply.seekBackNull, true, 'Child iframe seekbackward MUST stay null')
+    assert.equal(scrubAudit.childReply.seekFwdNull, true, 'Child iframe seekforward MUST stay null')
+    assert.equal(scrubAudit.childReply.hasPrev, true, 'Child iframe previoustrack MUST stay registered')
+    assert.equal(scrubAudit.childReply.hasNext, true, 'Child iframe nexttrack MUST stay registered')
+    assert.equal(scrubAudit.parentSeekReceived, 92, 'Child iframe seekto MUST forward remoteSeekTo to parent Sink')
   } finally {
     server.close()
   }

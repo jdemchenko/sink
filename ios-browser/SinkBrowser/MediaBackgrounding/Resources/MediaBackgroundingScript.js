@@ -139,8 +139,10 @@
   const siteActionHandlers = {
     previoustrack: null,
     nexttrack: null,
+    seekto: null,
   };
   let preferredMediaMetadata = null;
+  let lastPositionStateSyncTs = 0;
 
   function safeSetNativeActionHandler(action, handler) {
     if (!origSetActionHandler || !navigator.mediaSession) return;
@@ -334,6 +336,99 @@
     broadcastToChildFrames('armTrackSwitchPlayback');
   }
 
+  function syncMediaSessionPositionState(el, explicitPosition) {
+    if (!navigator.mediaSession || typeof navigator.mediaSession.setPositionState !== 'function') return;
+    if (!el || !isMediaElement(el)) return;
+    const duration = Number(el.duration);
+    if (!Number.isFinite(duration) || duration <= 0) return;
+    const rawPos =
+      typeof explicitPosition === 'number' && Number.isFinite(explicitPosition)
+        ? explicitPosition
+        : Number(el.currentTime) || 0;
+    const position = Math.max(0, Math.min(duration, rawPos));
+    const isPlaying = !el.paused && !el.ended;
+    const playbackRate = isPlaying ? (Number.isFinite(el.playbackRate) && el.playbackRate > 0 ? el.playbackRate : 1.0) : 0.0;
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate,
+        position,
+      });
+      lastPositionStateSyncTs = Date.now();
+    } catch (_) {}
+  }
+
+  function handleMediaSessionSeekTo(details) {
+    const rawSeek = details && typeof details.seekTime === 'number' ? details.seekTime : NaN;
+    if (!Number.isFinite(rawSeek) || rawSeek < 0) return;
+
+    const media = findPrimaryMediaElement();
+    const mediaDuration = media && Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
+    const metaDuration =
+      preferredMediaMetadata &&
+      typeof preferredMediaMetadata.duration === 'number' &&
+      Number.isFinite(preferredMediaMetadata.duration) &&
+      preferredMediaMetadata.duration > 0
+        ? preferredMediaMetadata.duration
+        : 0;
+    const knownDuration = mediaDuration || metaDuration;
+    const targetSec = knownDuration > 0 ? Math.max(0, Math.min(knownDuration, rawSeek)) : Math.max(0, rawSeek);
+
+    // 1. Inside an embedded iframe (e.g. YouTube IFrame inside Sink): seek local <video>
+    // immediately AND notify window.top so Sink React state & SwiftUI slider stay in sync.
+    if (window !== window.top) {
+      if (media) {
+        try {
+          if (details && details.fastSeek && typeof media.fastSeek === 'function') {
+            media.fastSeek(targetSec);
+          } else {
+            media.currentTime = targetSec;
+          }
+          syncMediaSessionPositionState(media, targetSec);
+          reportMediaState(media, true);
+        } catch (_) {}
+      }
+      try {
+        window.top.postMessage(
+          { [MESSAGE_PREFIX]: true, cmd: 'remoteSeekTo', payload: { seconds: targetSec } },
+          '*'
+        );
+      } catch (_) {}
+      return;
+    }
+
+    // 2. Top frame running Sink SPA: delegate to Sink extension (updates React + YT.Player + SwiftUI).
+    if (window.__sinkExtension && typeof window.__sinkExtension.seekTo === 'function') {
+      window.__sinkExtension.seekTo(targetSec);
+      if (preferredMediaMetadata) {
+        applyMediaMetadata(Object.assign({}, preferredMediaMetadata, { position: targetSec }));
+      }
+      return;
+    }
+
+    // 3. Regular web tab: invoke site's own seekto handler if registered, and ensure <video>/<audio> seeks.
+    const beforeTime = media && Number.isFinite(media.currentTime) ? media.currentTime : NaN;
+    if (typeof siteActionHandlers.seekto === 'function') {
+      try {
+        siteActionHandlers.seekto(Object.assign({}, details, { seekTime: targetSec }));
+      } catch (_) {}
+    }
+    if (media) {
+      const afterTime = Number.isFinite(media.currentTime) ? media.currentTime : NaN;
+      if (Number.isNaN(afterTime) || Math.abs(afterTime - targetSec) > 0.5 || afterTime === beforeTime) {
+        try {
+          if (details && details.fastSeek && typeof media.fastSeek === 'function') {
+            media.fastSeek(targetSec);
+          } else {
+            media.currentTime = targetSec;
+          }
+        } catch (_) {}
+      }
+      syncMediaSessionPositionState(media, targetSec);
+      reportMediaState(media, true);
+    }
+  }
+
   function handleMediaSessionPrev() {
     handleRemoteTrackSwitch('prev');
   }
@@ -344,13 +439,15 @@
 
   function enforceTrackSwitchMediaSession() {
     if (!origSetActionHandler || !navigator.mediaSession) return;
-    // Critical iOS WebKit rule: clear seekbackward/seekforward to null AND register
-    // previoustrack/nexttrack (re-applied on every play/playing/loadedmetadata) so Lock Screen
-    // and Control Center show Previous/Next Track buttons instead of ±10s skip buttons.
+    // Critical iOS WebKit rule:
+    // - Clear seekbackward/seekforward to null AND register previoustrack/nexttrack so Lock Screen
+    //   side buttons ALWAYS switch tracks (never ±10s skip).
+    // - Register seekto so the Lock Screen / Control Center timeline scrubber stays interactive.
     safeSetNativeActionHandler('seekbackward', null);
     safeSetNativeActionHandler('seekforward', null);
     safeSetNativeActionHandler('previoustrack', handleMediaSessionPrev);
     safeSetNativeActionHandler('nexttrack', handleMediaSessionNext);
+    safeSetNativeActionHandler('seekto', handleMediaSessionSeekTo);
   }
 
   function installMediaSessionTrackControls() {
@@ -368,6 +465,10 @@
         if (action === 'nexttrack') {
           siteActionHandlers.nexttrack = typeof handler === 'function' ? handler : null;
           return origSetActionHandler.call(this, 'nexttrack', handleMediaSessionNext);
+        }
+        if (action === 'seekto') {
+          siteActionHandlers.seekto = typeof handler === 'function' ? handler : null;
+          return origSetActionHandler.call(this, 'seekto', handleMediaSessionSeekTo);
         }
         return origSetActionHandler.call(this, action, handler);
       };
@@ -401,9 +502,10 @@
         const pos = Math.max(0, Math.min(meta.duration, Number(meta.position) || 0));
         navigator.mediaSession.setPositionState({
           duration: meta.duration,
-          playbackRate: 1.0,
+          playbackRate: meta.isPlaying === false ? 0.0 : 1.0,
           position: pos,
         });
+        lastPositionStateSyncTs = Date.now();
       }
     } catch (_) {}
   }
@@ -465,6 +567,7 @@
     if (preferredMediaMetadata) {
       applyMediaMetadata(Object.assign({}, preferredMediaMetadata, { isPlaying: true }));
     }
+    syncMediaSessionPositionState(el);
     try {
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
     } catch (_) {}
@@ -478,6 +581,7 @@
     if (preferredMediaMetadata) {
       applyMediaMetadata(preferredMediaMetadata);
     }
+    syncMediaSessionPositionState(el);
     // If a track switch was just requested (from UI or Lock Screen), YouTube's loadVideoById
     // calls .pause() while tearing down the previous video before firing loadedmetadata/canplay
     // for the new track. Clear that stale pause flag and kick playback immediately (an explicit
@@ -494,6 +598,12 @@
       resumeAttempts.set(el, 0);
       safeCallOriginalPlay(el);
     }
+  }
+
+  function handleElementPositionEvent(el, event, throttled) {
+    if (!isMediaElement(el) || markEventHandled(event)) return;
+    if (throttled && Date.now() - lastPositionStateSyncTs < 1500) return;
+    syncMediaSessionPositionState(el);
   }
 
   function handleElementPause(el, event) {
@@ -527,6 +637,7 @@
     if (!shouldGuard) {
       wasPlaying.set(el, false);
     }
+    syncMediaSessionPositionState(el);
     try {
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
     } catch (_) {}
@@ -556,6 +667,10 @@
     el.addEventListener('canplay', (e) => handleElementLoadedMedia(el, e), true);
     el.addEventListener('pause', (e) => handleElementPause(el, e), true);
     el.addEventListener('ended', (e) => handleElementEnded(el, e), true);
+    el.addEventListener('seeked', (e) => handleElementPositionEvent(el, e, false), true);
+    el.addEventListener('durationchange', (e) => handleElementPositionEvent(el, e, false), true);
+    el.addEventListener('ratechange', (e) => handleElementPositionEvent(el, e, false), true);
+    el.addEventListener('timeupdate', (e) => handleElementPositionEvent(el, e, true), true);
     el.addEventListener('webkitpresentationmodechanged', handlePiPPresentationMode, true);
   }
 
@@ -568,6 +683,10 @@
     document.addEventListener('canplay', (e) => handleElementLoadedMedia(e.target, e), true);
     document.addEventListener('pause', (e) => handleElementPause(e.target, e), true);
     document.addEventListener('ended', (e) => handleElementEnded(e.target, e), true);
+    document.addEventListener('seeked', (e) => handleElementPositionEvent(e.target, e, false), true);
+    document.addEventListener('durationchange', (e) => handleElementPositionEvent(e.target, e, false), true);
+    document.addEventListener('ratechange', (e) => handleElementPositionEvent(e.target, e, false), true);
+    document.addEventListener('timeupdate', (e) => handleElementPositionEvent(e.target, e, true), true);
     document.addEventListener('webkitpresentationmodechanged', handlePiPPresentationMode, true);
   }
 
@@ -724,6 +843,17 @@
       return;
     }
 
+    if (cmd === 'remoteSeekTo' && payload && typeof payload.seconds === 'number' && Number.isFinite(payload.seconds)) {
+      const targetSec = Math.max(0, payload.seconds);
+      if (window.__sinkExtension && typeof window.__sinkExtension.seekTo === 'function') {
+        window.__sinkExtension.seekTo(targetSec);
+      }
+      if (preferredMediaMetadata) {
+        applyMediaMetadata(Object.assign({}, preferredMediaMetadata, { position: targetSec }));
+      }
+      return;
+    }
+
     if (cmd === 'updateMediaMetadata' && payload && typeof payload === 'object') {
       applyMediaMetadata(payload);
       enforceTrackSwitchMediaSession();
@@ -776,7 +906,9 @@
       const target = findPrimaryMediaElement();
       if (target && Number.isFinite(payload.seconds)) {
         try {
-          target.currentTime = Math.max(0, payload.seconds);
+          const clamped = Math.max(0, payload.seconds);
+          target.currentTime = clamped;
+          syncMediaSessionPositionState(target, clamped);
           reportMediaState(target, true);
         } catch (_) {}
       }

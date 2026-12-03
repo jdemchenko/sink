@@ -142,6 +142,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const hasLocal =
           libraryRef.current.playlists.length > 0 || Object.keys(libraryRef.current.tracks).length > 0
         if (hasDevice && !hasLocal) {
+          libraryRef.current = deviceLib
           setLibrary(deviceLib)
         } else if (hasLocal && !hasDevice) {
           void saveLocalDeviceLibrary(libraryRef.current)
@@ -752,10 +753,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return true
       },
       togglePlay: () => {
-        if (!playerRef.current.currentTrackId) {
-          const pl = libraryRef.current.playlists[0]
-          const firstId = pl?.trackIds.find((id) => libraryRef.current.tracks[id]?.youtubeId)
-            ?? Object.values(libraryRef.current.tracks).find((t) => t.youtubeId)?.id
+        const curId = playerRef.current.currentTrackId
+        const curTrack = curId ? libraryRef.current.tracks[curId] : null
+        if (!curTrack || !trackHasEmbed(curTrack)) {
+          const pl = libraryRef.current.playlists.find((p) =>
+            p.trackIds.some((id) => trackHasEmbed(libraryRef.current.tracks[id])),
+          )
+          const firstId =
+            pl?.trackIds.find((id) => trackHasEmbed(libraryRef.current.tracks[id])) ??
+            Object.values(libraryRef.current.tracks).find((t) => trackHasEmbed(t))?.id
           const first = firstId ? libraryRef.current.tracks[firstId] : null
           if (!first) return false
           bridgeActionsRef.current.playTrack(first, pl?.trackIds ?? [first.id])
@@ -765,10 +771,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return true
       },
       play: () => {
-        if (!playerRef.current.currentTrackId) {
-          const pl = libraryRef.current.playlists[0]
-          const firstId = pl?.trackIds.find((id) => libraryRef.current.tracks[id]?.youtubeId)
-            ?? Object.values(libraryRef.current.tracks).find((t) => t.youtubeId)?.id
+        const curId = playerRef.current.currentTrackId
+        const curTrack = curId ? libraryRef.current.tracks[curId] : null
+        if (!curTrack || !trackHasEmbed(curTrack)) {
+          const pl = libraryRef.current.playlists.find((p) =>
+            p.trackIds.some((id) => trackHasEmbed(libraryRef.current.tracks[id])),
+          )
+          const firstId =
+            pl?.trackIds.find((id) => trackHasEmbed(libraryRef.current.tracks[id])) ??
+            Object.values(libraryRef.current.tracks).find((t) => trackHasEmbed(t))?.id
           const first = firstId ? libraryRef.current.tracks[firstId] : null
           if (!first) return false
           bridgeActionsRef.current.playTrack(first, pl?.trackIds ?? [first.id])

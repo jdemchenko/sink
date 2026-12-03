@@ -633,6 +633,134 @@ try {
     assert.equal(spaAudit.orderedQueueLen, 3)
     assert.ok(spaAudit.lastNativeTrackId, 'Native bridge must receive synced trackId')
     assert.equal(spaAudit.lastNativeShuffle, true, 'Native bridge must receive synced shuffle flag')
+
+    // 7. Cold-start Play E2E: tap Play BEFORE window.__sinkApp mounts AND BEFORE YT.Player.onReady fires
+    const coldPage = await browser.newPage()
+    await coldPage.addInitScript(
+      ({ mediaSrc, bridgeSrc }) => {
+        window.__coldYtCalls = []
+        // Simulate YouTube IFrame API where onReady fires asynchronously 180ms after construction
+        window.YT = {
+          PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+          Player: function MockYTPlayer(_el, opts) {
+            let ready = false
+            let state = -1
+            window.__coldYtCalls.push({ op: 'ctor', videoId: opts.videoId || null, autoplay: opts.playerVars?.autoplay })
+            const inst = {
+              loadVideoById: (id) => {
+                if (!ready) throw new Error('YT player not ready yet')
+                state = 1
+                window.__coldYtCalls.push({ op: 'loadVideoById', id })
+                setTimeout(() => opts.events?.onStateChange?.({ data: 1 }), 20)
+              },
+              cueVideoById: (id) => {
+                if (!ready) throw new Error('YT player not ready yet')
+                state = 5
+                window.__coldYtCalls.push({ op: 'cueVideoById', id })
+              },
+              playVideo: () => {
+                if (!ready) throw new Error('YT player not ready yet')
+                state = 1
+                window.__coldYtCalls.push({ op: 'playVideo' })
+                setTimeout(() => opts.events?.onStateChange?.({ data: 1 }), 20)
+              },
+              pauseVideo: () => {
+                if (!ready) throw new Error('YT player not ready yet')
+                state = 2
+                window.__coldYtCalls.push({ op: 'pauseVideo' })
+              },
+              getPlayerState: () => state,
+              getDuration: () => 200,
+              getCurrentTime: () => 1,
+              seekTo: () => {},
+            }
+            setTimeout(() => {
+              ready = true
+              opts.events?.onReady?.({ target: inst })
+            }, 180)
+            return inst
+          },
+        }
+
+        window.localStorage.setItem(
+          'sink.library.v1',
+          JSON.stringify({
+            playlists: [
+              { id: 'pl-cold', name: 'Cold Start', trackIds: ['cold-t1', 'cold-t2'], platform: 'spotify' },
+            ],
+            tracks: {
+              'cold-t1': {
+                id: 'cold-t1',
+                title: 'Cold Track 1',
+                artist: 'Cold Artist',
+                durationSec: 200,
+                youtubeId: 'ytCOLD11111',
+                matchStatus: 'matched',
+              },
+              'cold-t2': {
+                id: 'cold-t2',
+                title: 'Cold Track 2',
+                artist: 'Cold Artist',
+                durationSec: 210,
+                youtubeId: 'ytCOLD22222',
+                matchStatus: 'matched',
+              },
+            },
+          }),
+        )
+        window.localStorage.setItem(
+          'sink.player.v1',
+          JSON.stringify({
+            currentTrackId: 'cold-t1',
+            queue: ['cold-t1', 'cold-t2'],
+            orderedQueue: ['cold-t1', 'cold-t2'],
+            isPlaying: false,
+            positionSec: 0,
+            repeat: false,
+          }),
+        )
+
+        window.__coldNativeMsgs = []
+        window.webkit = {
+          messageHandlers: {
+            sinkMediaBridge: { postMessage: () => {} },
+            sinkExtensionBridge: { postMessage: (m) => window.__coldNativeMsgs.push(m) },
+          },
+        }
+        eval(mediaSrc)
+        eval(bridgeSrc)
+        // Fire play() immediately BEFORE React mounts window.__sinkApp!
+        window.__sinkExtension.play()
+      },
+      { mediaSrc: mediaScript, bridgeSrc: sinkBridgeScript },
+    )
+
+    await coldPage.goto(`http://127.0.0.1:${port}/app/library`, { waitUntil: 'networkidle' })
+    const coldResult = await coldPage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      await wait(450)
+      return {
+        appMounted: Boolean(window.__sinkApp),
+        player: window.__sinkApp?.getState()?.player || null,
+        ytCalls: window.__coldYtCalls,
+        lastNativeState: [...window.__coldNativeMsgs].reverse().find((m) => m.type === 'sinkState'),
+      }
+    })
+    await coldPage.close()
+
+    assert.equal(coldResult.appMounted, true, 'Cold-start SPA must mount window.__sinkApp')
+    assert.equal(coldResult.player?.currentTrackId, 'cold-t1', 'Cold-start must keep restored track')
+    assert.equal(coldResult.player?.isPlaying, true, 'Cold-start queued play() must start playing once SPA mounts')
+    assert.ok(
+      coldResult.ytCalls.some((c) => c.op === 'loadVideoById' && c.id === 'ytCOLD11111'),
+      `Cold-start must call loadVideoById after delayed YT onReady (got: ${JSON.stringify(coldResult.ytCalls)})`,
+    )
+    assert.equal(
+      coldResult.ytCalls.some((c) => c.op === 'pauseVideo'),
+      false,
+      `Cold-start must NOT stale-closure pauseVideo on YT onReady (got: ${JSON.stringify(coldResult.ytCalls)})`,
+    )
+    assert.equal(coldResult.lastNativeState?.player?.isPlaying, true, 'Native bridge must reflect playing state')
   } finally {
     server.close()
   }

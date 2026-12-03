@@ -93,6 +93,9 @@ final class AppCoordinator: ObservableObject {
         }
 
         wireObservers()
+        // Pre-warm the embedded Sink WebView immediately at launch so React + YouTube IFrame API
+        // are already mounted in SinkBackgroundHostView when the user opens Sink on cold start.
+        _ = sinkExtension.ensureSinkWebViewLoaded()
         Task { [weak self] in
             guard let self else { return }
             _ = await self.contentBlocker.prepareRuleListIfNeeded()

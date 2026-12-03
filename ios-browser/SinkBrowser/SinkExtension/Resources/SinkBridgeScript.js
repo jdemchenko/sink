@@ -205,12 +205,15 @@
       }
     }
     pendingActions.push(fn);
+    if (pendingActions.length > 24) {
+      pendingActions = pendingActions.slice(-24);
+    }
     ensureAppShellRoute();
     return true;
   }
 
   function flushPendingActions() {
-    if (!window.__sinkApp || !pendingActions.length) return;
+    if (!window.__sinkApp || !pendingActions.length) return false;
     const queued = pendingActions.slice();
     pendingActions = [];
     for (let i = 0; i < queued.length; i++) {
@@ -219,6 +222,7 @@
       } catch (_) {}
     }
     window.setTimeout(() => emitSnapshot(true), 60);
+    return true;
   }
 
   // Intercept localStorage.setItem to push library/player updates instantly
@@ -251,8 +255,10 @@
     onAppReady: () => {
       ensureAppShellRoute();
       postToNative({ type: 'sinkAppReady', url: window.location.href });
-      flushPendingActions();
-      emitSnapshot(true);
+      const hadQueued = flushPendingActions();
+      if (!hadQueued) {
+        emitSnapshot(true);
+      }
     },
 
     onAppStateChanged: (state) => {
@@ -288,29 +294,37 @@
         scheduleEmit(40);
         return ok;
       }
-      const ok = clickSelector('.btn--play');
-      if (!ok && window.__sinkBrowserMediaGuard) {
-        window.__sinkBrowserMediaGuard.userTogglePlay();
+      if (document.querySelector('.btn--play')) {
+        const ok = clickSelector('.btn--play');
+        if (!ok && window.__sinkBrowserMediaGuard) {
+          window.__sinkBrowserMediaGuard.userTogglePlay();
+        }
+        return ok;
       }
-      return ok;
+      // Cold-start: SPA hasn't mounted window.__sinkApp yet — queue instead of dropping tap.
+      return runOrQueue((app) => app.togglePlay());
     },
 
     play: () => {
       ensureAppShellRoute();
+      armMediaGuardForTrackSwitch();
       if (window.__sinkApp) {
         const ok = window.__sinkApp.play();
         scheduleEmit(40);
         return ok;
       }
-      const playing = inferDomPlayingState();
-      if (playing === false) {
-        const clicked = clickSelector('.btn--play');
-        if (clicked) return true;
+      if (document.querySelector('.btn--play')) {
+        const playing = inferDomPlayingState();
+        if (playing === false) {
+          const clicked = clickSelector('.btn--play');
+          if (clicked) return true;
+        }
+        if (window.__sinkBrowserMediaGuard) {
+          window.__sinkBrowserMediaGuard.userPlay();
+        }
+        return true;
       }
-      if (window.__sinkBrowserMediaGuard) {
-        window.__sinkBrowserMediaGuard.userPlay();
-      }
-      return true;
+      return runOrQueue((app) => app.play());
     },
 
     pause: () => {
@@ -319,15 +333,18 @@
         scheduleEmit(40);
         return ok;
       }
-      const playing = inferDomPlayingState();
-      if (playing === true) {
-        const clicked = clickSelector('.btn--play');
-        if (clicked) return true;
+      if (document.querySelector('.btn--play')) {
+        const playing = inferDomPlayingState();
+        if (playing === true) {
+          const clicked = clickSelector('.btn--play');
+          if (clicked) return true;
+        }
+        if (window.__sinkBrowserMediaGuard) {
+          window.__sinkBrowserMediaGuard.userPause();
+        }
+        return true;
       }
-      if (window.__sinkBrowserMediaGuard) {
-        window.__sinkBrowserMediaGuard.userPause();
-      }
-      return true;
+      return runOrQueue((app) => app.pause());
     },
 
     nextTrack: () => {

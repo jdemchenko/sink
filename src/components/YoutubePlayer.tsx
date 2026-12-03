@@ -47,9 +47,11 @@ export function YoutubePlayer() {
   } = useApp()
   const hostRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<any>(null)
+  const readyRef = useRef(false)
   const videoIdRef = useRef<string | null>(null)
   const failureTimer = useRef<number | null>(null)
   const botWallTimer = useRef<number | null>(null)
+  const kickTimer = useRef<number | null>(null)
   const sawPlayingRef = useRef(false)
   const wantPlayRef = useRef(false)
   const resumeAttemptsRef = useRef(0)
@@ -64,6 +66,8 @@ export function YoutubePlayer() {
   // Only hard-block unmatched (no video). Prior embed_unavailable is device-local —
   // retry the embed so a friend's bot-check doesn't kill playback forever.
   const embedBlocked = !youtubeId || track?.matchStatus === 'unmatched'
+  const youtubeIdRef = useRef<string | null>(youtubeId ?? null)
+  const embedBlockedRef = useRef<boolean>(embedBlocked)
 
   wantPlayRef.current = player.isPlaying
   skipNextRef.current = skipNext
@@ -72,6 +76,8 @@ export function YoutubePlayer() {
   updateTrackDurationRef.current = updateTrackDuration
   trackIdRef.current = track?.id ?? null
   trackDurationRef.current = track?.durationSec ?? 0
+  youtubeIdRef.current = youtubeId ?? null
+  embedBlockedRef.current = embedBlocked
 
   // Bridge PlayerChrome scrubber → IFrame API seekTo (allowSeekAhead=true).
   useEffect(() => {
@@ -97,11 +103,37 @@ export function YoutubePlayer() {
         window.clearTimeout(botWallTimer.current)
         botWallTimer.current = null
       }
+      if (kickTimer.current) {
+        window.clearTimeout(kickTimer.current)
+        kickTimer.current = null
+      }
+    }
+
+    function scheduleColdStartKick() {
+      if (kickTimer.current) window.clearTimeout(kickTimer.current)
+      kickTimer.current = window.setTimeout(() => {
+        kickTimer.current = null
+        if (cancelled || sawPlayingRef.current || !wantPlayRef.current || !readyRef.current) return
+        const p = playerRef.current
+        if (!p) return
+        try {
+          const st = typeof p.getPlayerState === 'function' ? p.getPlayerState() : -1
+          // -1 = unstarted, 2 = paused, 5 = cued: kick playVideo() on iOS cold-start race.
+          if ((st === -1 || st === 2 || st === 5) && resumeAttemptsRef.current < 3) {
+            resumeAttemptsRef.current += 1
+            p.playVideo?.()
+            scheduleColdStartKick()
+          }
+        } catch {
+          /* ignore */
+        }
+      }, 650)
     }
 
     function armBotWallWatch() {
       clearBotWallTimer()
       sawPlayingRef.current = false
+      scheduleColdStartKick()
       // YouTube's "confirm you are not a bot" interstitial often never fires onError —
       // the iframe just sits paused. Treat "wanted play but never PLAYING" as a soft fail.
       botWallTimer.current = window.setTimeout(() => {
@@ -113,17 +145,21 @@ export function YoutubePlayer() {
     }
 
     async function ensurePlayer() {
-      if (!hostRef.current || embedBlocked) return
+      if (!hostRef.current || embedBlockedRef.current) return
       await loadYoutubeApi()
       if (cancelled) return
 
       if (!playerRef.current) {
+        readyRef.current = false
+        const initialVideoId = youtubeIdRef.current || undefined
+        const initialAutoplay = wantPlayRef.current ? 1 : 0
         playerRef.current = new window.YT.Player(hostRef.current, {
           width: '100%',
           height: '100%',
           host: 'https://www.youtube-nocookie.com',
+          videoId: initialVideoId,
           playerVars: {
-            autoplay: 0,
+            autoplay: initialAutoplay,
             controls: 1,
             rel: 0,
             modestbranding: 1,
@@ -132,6 +168,7 @@ export function YoutubePlayer() {
           },
           events: {
             onReady: () => {
+              readyRef.current = true
               syncPlayback()
             },
             onStateChange: (e: any) => {
@@ -140,6 +177,7 @@ export function YoutubePlayer() {
               const paused = YT?.PAUSED ?? 2
               const ended = YT?.ENDED ?? 0
               const buffering = YT?.BUFFERING ?? 3
+              const cued = YT?.CUED ?? 5
 
               if (e.data === playing) {
                 sawPlayingRef.current = true
@@ -162,10 +200,22 @@ export function YoutubePlayer() {
                 return
               }
 
+              if (e.data === cued) {
+                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 3) {
+                  resumeAttemptsRef.current += 1
+                  try {
+                    playerRef.current?.playVideo()
+                  } catch {
+                    /* ignore */
+                  }
+                }
+                return
+              }
+
               if (e.data === paused) {
                 // loadVideoById often emits a transient PAUSED — don't drop isPlaying
                 // or the next track sits idle until the user hits play again.
-                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 2) {
+                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 3) {
                   resumeAttemptsRef.current += 1
                   try {
                     playerRef.current?.playVideo()
@@ -202,17 +252,19 @@ export function YoutubePlayer() {
 
     function syncPlayback() {
       const p = playerRef.current
-      if (!p || !youtubeId || embedBlocked) return
-      if (videoIdRef.current !== youtubeId) {
-        videoIdRef.current = youtubeId
+      const curYoutubeId = youtubeIdRef.current
+      const shouldPlay = wantPlayRef.current
+      if (!p || !readyRef.current || !curYoutubeId || embedBlockedRef.current) return
+      if (videoIdRef.current !== curYoutubeId) {
+        videoIdRef.current = curYoutubeId
         resumeAttemptsRef.current = 0
         sawPlayingRef.current = false
         try {
-          if (player.isPlaying) {
-            p.loadVideoById(youtubeId)
+          if (shouldPlay) {
+            p.loadVideoById(curYoutubeId)
             armBotWallWatch()
           } else {
-            p.cueVideoById(youtubeId)
+            p.cueVideoById(curYoutubeId)
             clearBotWallTimer()
           }
         } catch {
@@ -220,7 +272,7 @@ export function YoutubePlayer() {
         }
         return
       }
-      if (player.isPlaying) {
+      if (shouldPlay) {
         try {
           p.playVideo()
           if (!sawPlayingRef.current) armBotWallWatch()

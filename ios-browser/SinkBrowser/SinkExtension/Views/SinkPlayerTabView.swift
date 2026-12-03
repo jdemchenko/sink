@@ -138,6 +138,16 @@ struct SinkPlayerTabView: View {
                 }
                 .foregroundStyle(.primary)
 
+                if !sink.isAppReady && sink.player.isPlaying {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("Запуск плеера…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 // Queue & Video Dock controls
                 HStack(spacing: 12) {
                     Button {

@@ -50,7 +50,8 @@
   overflow: hidden;
   background: #061018;
   box-shadow: var(--shadow-soft);
-  opacity: 0;
+  /* Keep compositor layer active on iOS WKWebView cold start (opacity: 0 can throttle iframe video start). */
+  opacity: 0.01;
   pointer-events: none;
   transform: translateY(8px);
   transition:

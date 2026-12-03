@@ -32,6 +32,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     @Published var isImporting: Bool = false
     @Published var importError: String?
     @Published var isLoaded: Bool = false
+    @Published var isAppReady: Bool = false
     @Published var isWebEmbedVisible: Bool = false
     @Published var connectionStatus: String = "Готов к работе"
     @Published private(set) var sinkWebView: WKWebView?
@@ -45,6 +46,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     private var sinkWebViewDelegate: SinkWebViewDelegate?
     private var isWebViewPageReady: Bool = false
     private var pendingJSCommands: [String] = []
+    private var optimisticPlayerGuardUntil: Date = .distantPast
+    private var fallbackFlushTask: Task<Void, Never>?
     /// Dedicated URLSession with system proxies disabled so loopback (`127.0.0.1`) requests
     /// are never intercepted by a device HTTP/PAC proxy and rejected with 403 Forbidden.
     private let directLocalSession: URLSession = {
@@ -113,6 +116,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         wv.uiDelegate = delegate
 
         self.isWebViewPageReady = false
+        self.isAppReady = false
+        self.fallbackFlushTask?.cancel()
         self.sinkWebView = wv
         let appURL = initialAppURL
         wv.load(URLRequest(url: appURL))
@@ -127,6 +132,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             SinkEmbeddedServer.shared.ensureRunning()
         }
         isWebViewPageReady = false
+        isAppReady = false
+        fallbackFlushTask?.cancel()
         let wv = ensureSinkWebViewLoaded()
         let appURL = initialAppURL
         wv.load(URLRequest(url: appURL))
@@ -137,11 +144,25 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
 
     fileprivate func markWebViewNavigationFinished() {
         isWebViewPageReady = true
-        flushPendingCommands()
+        if isAppReady {
+            flushPendingCommands()
+            return
+        }
+        // Wait for `sinkAppReady` from React so queued cold-start commands run directly against
+        // `window.__sinkApp`. Keep a 2.5s safety fallback for legacy external servers without it.
+        fallbackFlushTask?.cancel()
+        fallbackFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, !Task.isCancelled, !self.isAppReady else { return }
+            self.flushPendingCommands(allowBeforeAppReady: true)
+        }
     }
 
-    private func flushPendingCommands() {
-        guard isWebViewPageReady, let wv = sinkWebView, !pendingJSCommands.isEmpty else { return }
+    private func flushPendingCommands(allowBeforeAppReady: Bool = false) {
+        guard (isAppReady || (allowBeforeAppReady && isWebViewPageReady)),
+              let wv = sinkWebView,
+              !pendingJSCommands.isEmpty
+        else { return }
         let commands = pendingJSCommands
         pendingJSCommands.removeAll()
         for js in commands {
@@ -151,29 +172,54 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
 
     // MARK: - Playback Controls (Native Chrome → Sink SPA)
 
+    private func firstPlayableTrackAndPlaylist() -> (SinkTrack, SinkPlaylist?)? {
+        for playlist in library.playlists {
+            if let track = library.tracks(for: playlist).first(where: { $0.isPlayable }) {
+                return (track, playlist)
+            }
+        }
+        if let anyTrack = library.tracks.values.first(where: { $0.isPlayable }) {
+            return (anyTrack, nil)
+        }
+        return nil
+    }
+
     func togglePlay() {
-        if currentTrack == nil {
-            if let firstPlaylist = library.playlists.first,
-               let firstTrack = library.tracks(for: firstPlaylist).first(where: { $0.isPlayable }) {
+        if currentTrack == nil || currentTrack?.isPlayable != true {
+            if let (firstTrack, firstPlaylist) = firstPlayableTrackAndPlaylist() {
                 playTrack(firstTrack, in: firstPlaylist)
                 return
             }
-            if let anyTrack = library.tracks.values.first(where: { $0.isPlayable }) {
-                playTrack(anyTrack, in: nil)
-                return
-            }
         }
-        player.isPlaying.toggle()
-        evalSink("window.__sinkExtension && window.__sinkExtension.togglePlay();")
+        let targetPlaying = !player.isPlaying
+        player.isPlaying = targetPlaying
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.6)
+        syncCurrentLibraryIfNeeded()
+        // Use explicit play() / pause() instead of ambiguous togglePlay() so cold-start
+        // queued commands never accidentally invert state against an unhydrated SPA.
+        if targetPlaying {
+            evalSink("window.__sinkExtension && window.__sinkExtension.play();")
+        } else {
+            evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
+        }
     }
 
     func play() {
+        if currentTrack == nil || currentTrack?.isPlayable != true {
+            if let (firstTrack, firstPlaylist) = firstPlayableTrackAndPlaylist() {
+                playTrack(firstTrack, in: firstPlaylist)
+                return
+            }
+        }
         player.isPlaying = true
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.6)
+        syncCurrentLibraryIfNeeded()
         evalSink("window.__sinkExtension && window.__sinkExtension.play();")
     }
 
     func pause() {
         player.isPlaying = false
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.6)
         evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
     }
 
@@ -231,6 +277,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         player.positionSec = 0
         player.isPlaying = track.isPlayable
         player.embedError = track.isPlayable ? nil : "Для этого трека нет видео на YouTube"
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
 
         syncCurrentLibraryIfNeeded()
         let args = Self.encodeJSValue([track.id, queue])
@@ -245,6 +292,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         player.positionSec = 0
         player.isPlaying = true
         player.embedError = nil
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(0.75)
 
         syncCurrentLibraryIfNeeded()
         let args = Self.encodeJSValue([track.id, queueIds])
@@ -259,7 +307,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     private func syncCurrentLibraryIfNeeded() {
-        guard !isLoaded,
+        guard !isAppReady,
               !library.tracks.isEmpty,
               let encoded = try? JSONEncoder().encode(library),
               let jsonString = String(data: encoded, encoding: .utf8)
@@ -458,7 +506,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
 
     private func evalSink(_ js: String) {
         let wv = ensureSinkWebViewLoaded()
-        if isWebViewPageReady {
+        if isAppReady {
             wv.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
         } else {
             pendingJSCommands.append(js)
@@ -490,6 +538,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             Task { @MainActor in
                 self.isLoaded = true
                 self.isWebViewPageReady = true
+                self.isAppReady = true
+                self.fallbackFlushTask?.cancel()
                 self.flushPendingCommands()
             }
             return
@@ -508,8 +558,11 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
 
         Task { @MainActor in
             self.isLoaded = true
+            let hadPendingBeforeFlush = !self.pendingJSCommands.isEmpty
             if parsed.appReady == true {
                 self.isWebViewPageReady = true
+                self.isAppReady = true
+                self.fallbackFlushTask?.cancel()
                 self.flushPendingCommands()
             }
             self.connectionStatus = self.settings.useEmbeddedSinkServer
@@ -521,8 +574,14 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 }
             }
             if let p = parsed.player {
-                self.player = p
-                if p.isPlaying, let wv = self.sinkWebView {
+                // Never let a pre-ready DOMContentLoaded snapshot or an in-flight snapshot
+                // clobber an active optimistic cold-start Play tap before queued commands run.
+                let isPreReadyClobber = (parsed.appReady != true && (self.player.isPlaying || self.player.currentTrackId != nil))
+                let isGuardActive = Date() < self.optimisticPlayerGuardUntil && p.isPlaying != self.player.isPlaying
+                if !hadPendingBeforeFlush && !isPreReadyClobber && !isGuardActive {
+                    self.player = p
+                }
+                if self.player.isPlaying, let wv = self.sinkWebView {
                     self.nowPlayingBridge.activeWebView = wv
                 }
             }

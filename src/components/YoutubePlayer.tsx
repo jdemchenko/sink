@@ -35,8 +35,16 @@ function loadYoutubeApi(): Promise<void> {
  * Never appends recommendations to the queue.
  */
 export function YoutubePlayer() {
-  const { library, player, setPlaying, setPosition, registerYtSeek, reportEmbedError, skipNext } =
-    useApp()
+  const {
+    library,
+    player,
+    lyricsTrackId,
+    setPlaying,
+    setPosition,
+    registerYtSeek,
+    reportEmbedError,
+    skipNext,
+  } = useApp()
   const hostRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<any>(null)
   const videoIdRef = useRef<string | null>(null)
@@ -235,9 +243,11 @@ export function YoutubePlayer() {
     }
   }, [youtubeId, player.isPlaying, player.skipFailures, embedBlocked])
 
-  // Position poll
+  // Position poll — tighter cadence while karaoke sheet is open for smooth line highlight.
+  const karaokeActive = Boolean(lyricsTrackId)
   useEffect(() => {
     if (!player.isPlaying) return
+    const intervalMs = karaokeActive ? 150 : 500
     const id = window.setInterval(() => {
       const p = playerRef.current
       if (!p?.getCurrentTime) return
@@ -246,9 +256,9 @@ export function YoutubePlayer() {
       } catch {
         /* ignore */
       }
-    }, 500)
+    }, intervalMs)
     return () => window.clearInterval(id)
-  }, [player.isPlaying, setPosition])
+  }, [player.isPlaying, karaokeActive, setPosition])
 
   // Cap guard — if somehow still advancing, hard stop
   useEffect(() => {

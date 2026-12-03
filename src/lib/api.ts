@@ -1,3 +1,4 @@
+import type { LyricsLookupResult, LyricsLookupStatus } from './lyrics'
 import type { ImportJobClient } from './types'
 
 async function readJson(res: Response): Promise<Record<string, unknown>> {
@@ -60,4 +61,48 @@ export async function validateImportUrl(url: string): Promise<{ ok: true } | { o
     return { ok: false, error: typeof data.error === 'string' ? data.error : 'Некорректная ссылка' }
   }
   return { ok: true }
+}
+
+export async function fetchTrackLyrics(input: {
+  artist: string
+  title: string
+  durationSec?: number
+  refresh?: boolean
+  signal?: AbortSignal
+}): Promise<LyricsLookupResult> {
+  const qs = new URLSearchParams()
+  if (input.artist) qs.set('artist', input.artist)
+  qs.set('title', input.title)
+  if (input.durationSec && input.durationSec > 0) {
+    qs.set('duration', String(Math.round(input.durationSec)))
+  }
+  if (input.refresh) qs.set('refresh', '1')
+
+  const res = await fetch(`/api/lyrics?${qs.toString()}`, { signal: input.signal })
+  const data = await readJson(res)
+  if (!res.ok || data.ok === false) {
+    throw new Error(
+      typeof data.error === 'string' ? data.error : 'Не удалось загрузить слова. Попробуй позже.',
+    )
+  }
+
+  const rawStatus = String(data.status || 'not_found')
+  const status: LyricsLookupStatus =
+    rawStatus === 'synced' ||
+    rawStatus === 'plain' ||
+    rawStatus === 'instrumental' ||
+    rawStatus === 'not_found'
+      ? rawStatus
+      : 'not_found'
+
+  return {
+    status,
+    syncedLyrics: typeof data.syncedLyrics === 'string' ? data.syncedLyrics : null,
+    plainLyrics: typeof data.plainLyrics === 'string' ? data.plainLyrics : null,
+    source: 'lrclib',
+    matchedArtist: typeof data.matchedArtist === 'string' ? data.matchedArtist : undefined,
+    matchedTitle: typeof data.matchedTitle === 'string' ? data.matchedTitle : undefined,
+    matchedDurationSec:
+      typeof data.matchedDurationSec === 'number' ? data.matchedDurationSec : undefined,
+  }
 }

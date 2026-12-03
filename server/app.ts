@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getAuthConfig } from './config.ts'
 import { getImportJob, startImport, stepImport } from './importService.ts'
+import { LyricsUpstreamError, lookupLyrics } from './lyrics.ts'
 import { parseSourceUrl, resolveSourceUrl } from './parseUrl.ts'
 import { allowRequest, clientKey } from './rateLimit.ts'
 import {
@@ -250,6 +251,39 @@ export function createApp() {
         ok: false,
         error: err instanceof Error ? err.message : 'Ошибка шага импорта',
       })
+    }
+  })
+
+  app.get('/api/lyrics', async (req, res) => {
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true'
+    const key = refresh ? `lyrics-refresh:${clientKey(req)}` : `lyrics:${clientKey(req)}`
+    const limit = refresh ? 12 : 60
+    if (!allowRequest(key, limit, 60_000)) {
+      res.status(429).json({ ok: false, error: 'Слишком много запросов к словам. Подожди минуту.' })
+      return
+    }
+
+    const title = typeof req.query.title === 'string' ? req.query.title.trim() : ''
+    const artist = typeof req.query.artist === 'string' ? req.query.artist.trim() : ''
+    const rawDuration = typeof req.query.duration === 'string' ? Number(req.query.duration) : NaN
+    const durationSec = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : undefined
+
+    if (!title) {
+      res.status(400).json({ ok: false, error: 'Не указано название трека.' })
+      return
+    }
+
+    try {
+      const result = await lookupLyrics({ artist, title, durationSec, refresh })
+      res.setHeader('Cache-Control', 'private, max-age=300')
+      res.json({ ok: true, ...result })
+    } catch (err) {
+      if (err instanceof LyricsUpstreamError) {
+        if (err.retryAfterSec) res.setHeader('Retry-After', String(err.retryAfterSec))
+        res.status(err.statusCode).json({ ok: false, error: err.message })
+        return
+      }
+      res.status(503).json({ ok: false, error: 'Не удалось загрузить слова. Попробуй чуть позже.' })
     }
   })
 

@@ -14,6 +14,7 @@ type Props = {
   queueCount: number
   videoOpen: boolean
   lyricsOpen: boolean
+  hasAutoLyrics?: boolean
   embedError: string | null
   onTogglePlay: () => void
   onPrev: () => void
@@ -24,6 +25,7 @@ type Props = {
   onCloseVideo: () => void
   onToggleLyrics: () => void
   onSeek: (sec: number) => void
+  onScrubPreview?: (sec: number | null) => void
   onOpenQueue: () => void
   onClearError: () => void
 }
@@ -44,6 +46,7 @@ export function PlayerChrome({
   queueCount,
   videoOpen,
   lyricsOpen,
+  hasAutoLyrics = false,
   embedError,
   onTogglePlay,
   onPrev,
@@ -54,6 +57,7 @@ export function PlayerChrome({
   onCloseVideo,
   onToggleLyrics,
   onSeek,
+  onScrubPreview,
   onOpenQueue,
   onClearError,
 }: Props) {
@@ -87,6 +91,7 @@ export function PlayerChrome({
     draftSecRef.current = sec
     setScrubbing(true)
     setDraftSec(sec)
+    onScrubPreview?.(sec)
   }
 
   function moveScrub(sec: number) {
@@ -94,6 +99,7 @@ export function PlayerChrome({
     else {
       draftSecRef.current = sec
       setDraftSec(sec)
+      onScrubPreview?.(sec)
     }
   }
 
@@ -102,6 +108,7 @@ export function PlayerChrome({
     const sec = draftSecRef.current
     scrubbingRef.current = false
     setScrubbing(false)
+    onScrubPreview?.(null)
     onSeek(sec)
   }
 
@@ -240,11 +247,11 @@ export function PlayerChrome({
 
           <div className="player-chrome__meta">
             <span className="player-chrome__time">
-              {formatTime(positionSec)} / {formatTime(duration)}
+              {formatTime(displaySec)} / {formatTime(duration)}
             </span>
             <button
               type="button"
-              className={`player-chrome__lyrics ${lyricsOpen ? 'is-active' : ''} ${track?.lyrics ? 'has-lyrics' : ''}`}
+              className={`player-chrome__lyrics ${lyricsOpen ? 'is-active' : ''} ${track?.lyrics || hasAutoLyrics ? 'has-lyrics' : ''}`}
               onClick={onToggleLyrics}
               disabled={!track}
               aria-pressed={lyricsOpen}

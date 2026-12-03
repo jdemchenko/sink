@@ -208,13 +208,32 @@ final class AppCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Propagate Background Audio & Content Blocker settings live to open WKWebViews (including Sink embeds)
-        settings.objectWillChange
+        // Propagate ONLY media backgrounding / Lock Screen toggles to open WKWebViews.
+        // Never observe blanket `settings.objectWillChange`: privacy counters (`blockedTrackersCount`,
+        // `httpsUpgradesCount`) update dozens of times per page load and would otherwise thrash
+        // WKContentRuleList registration, JS bridges, and MPNowPlayingInfoCenter.
+        Publishers.MergeMany([
+            settings.$backgroundAudioEnabled.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$spoofVisibilityAllFrames.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$preventWebKitAutoPause.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$protectPictureInPicture.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$lockScreenNowPlayingEnabled.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+        ])
+        .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
+        .sink { [weak self] _ in
+            guard let self else { return }
+            self.mediaEngine.pushSettings(self.settings, to: self.allWebViewsIncludingSink)
+            self.sinkExtension.syncNativeNowPlaying(force: true)
+        }
+        .store(in: &cancellables)
+
+        // Toggle WKContentRuleList and AdBlockerScript only when `trackerBlockingEnabled` actually changes.
+        settings.$trackerBlockingEnabled
+            .removeDuplicates()
+            .dropFirst()
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                self.mediaEngine.pushSettings(self.settings, to: self.allWebViewsIncludingSink)
-                self.sinkExtension.syncNativeNowPlaying(force: true)
                 self.webViewFactory.applyContentBlockerState(
                     settings: self.settings,
                     to: self.tabManager.allActiveWebViews,

@@ -15,6 +15,8 @@ final class SinkEmbeddedServer: @unchecked Sendable {
     private var listener: NWListener?
     private var activePort: UInt16 = SinkEmbeddedServer.preferredPort
     private var isStarting = false
+    private var startGeneration: UInt64 = 0
+    private var readyWaiters: [() -> Void] = []
 
     private let store: SinkSQLiteStore
     private let importEngine: SinkImportEngine
@@ -49,41 +51,63 @@ final class SinkEmbeddedServer: @unchecked Sendable {
         return false
     }
 
-    /// Starts the local loopback server synchronously enough to bind its port before WebViews load.
-    /// Safe to call repeatedly (e.g. on launch and when returning to foreground after iOS suspension).
-    func ensureRunning() {
+    /// Ensures the local loopback server is running without ever blocking the caller thread.
+    /// If already ready, `completion` runs synchronously; otherwise it runs on the main queue
+    /// as soon as the listener binds (or falls back to an ephemeral loopback port).
+    func ensureRunning(completion: (() -> Void)? = nil) {
+        var staleListener: NWListener?
+        let targetPort: UInt16
+        let generation: UInt64
+
         stateLock.lock()
         if let listener {
             if case .ready = listener.state {
                 stateLock.unlock()
+                completion?()
                 return
             }
             if isStarting {
+                if let completion {
+                    readyWaiters.append(completion)
+                }
                 stateLock.unlock()
                 return
             }
             // Listener is stale (.waiting / .failed / .cancelled after iOS suspension): tear down and restart.
+            staleListener = listener
             self.listener = nil
-            listener.cancel()
         } else if isStarting {
+            if let completion {
+                readyWaiters.append(completion)
+            }
             stateLock.unlock()
             return
         }
+
         isStarting = true
-        let targetPort = activePort
+        startGeneration &+= 1
+        generation = startGeneration
+        if let completion {
+            readyWaiters.append(completion)
+        }
+        targetPort = activePort
         stateLock.unlock()
 
-        let semaphore = DispatchSemaphore(value: 0)
-        var signaled = false
-        let finishOnce: () -> Void = {
-            if !signaled {
-                signaled = true
-                semaphore.signal()
+        staleListener?.cancel()
+        startListener(on: targetPort, allowFallback: true, generation: generation)
+
+        // Safety timeout so callers never wait forever if Network.framework stalls in `.waiting`.
+        queue.asyncAfter(deadline: .now() + .milliseconds(1500)) { [weak self] in
+            self?.finishStartupAttemptIfCurrent(generation: generation, succeeded: false)
+        }
+    }
+
+    func ensureRunningAsync() async {
+        await withCheckedContinuation { continuation in
+            ensureRunning {
+                continuation.resume()
             }
         }
-
-        startListener(on: targetPort, allowFallback: true, onReadyOrFail: finishOnce)
-        _ = semaphore.wait(timeout: .now() + .seconds(2))
     }
 
     func stop() {
@@ -91,14 +115,44 @@ final class SinkEmbeddedServer: @unchecked Sendable {
         let current = listener
         listener = nil
         isStarting = false
+        startGeneration &+= 1
+        let waiters = readyWaiters
+        readyWaiters.removeAll()
         stateLock.unlock()
         current?.cancel()
+        if !waiters.isEmpty {
+            DispatchQueue.main.async {
+                waiters.forEach { $0() }
+            }
+        }
+    }
+
+    private func finishStartupAttemptIfCurrent(generation: UInt64, succeeded: Bool) {
+        stateLock.lock()
+        guard startGeneration == generation else {
+            stateLock.unlock()
+            return
+        }
+        if !succeeded && !isStarting {
+            stateLock.unlock()
+            return
+        }
+        isStarting = false
+        let waiters = readyWaiters
+        readyWaiters.removeAll()
+        stateLock.unlock()
+
+        if !waiters.isEmpty {
+            DispatchQueue.main.async {
+                waiters.forEach { $0() }
+            }
+        }
     }
 
     private func startListener(
         on desiredPort: UInt16,
         allowFallback: Bool,
-        onReadyOrFail: @escaping () -> Void
+        generation: UInt64
     ) {
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
@@ -113,37 +167,63 @@ final class SinkEmbeddedServer: @unchecked Sendable {
                 guard let self else { return }
                 switch state {
                 case .ready:
-                    if let bound = newListener.port?.rawValue, bound > 0 {
-                        self.stateLock.lock()
-                        self.activePort = bound
-                        self.listener = newListener
-                        self.isStarting = false
+                    self.stateLock.lock()
+                    guard self.startGeneration == generation else {
                         self.stateLock.unlock()
-                    } else {
-                        self.stateLock.lock()
-                        self.listener = newListener
-                        self.isStarting = false
-                        self.stateLock.unlock()
+                        newListener.cancel()
+                        return
                     }
-                    onReadyOrFail()
-                case .failed:
-                    newListener.cancel()
-                    if allowFallback && desiredPort != 0 {
-                        self.startListener(on: 0, allowFallback: false, onReadyOrFail: onReadyOrFail)
-                    } else {
-                        self.stateLock.lock()
+                    if let bound = newListener.port?.rawValue, bound > 0 {
+                        self.activePort = bound
+                    }
+                    self.listener = newListener
+                    self.isStarting = false
+                    let waiters = self.readyWaiters
+                    self.readyWaiters.removeAll()
+                    self.stateLock.unlock()
+
+                    if !waiters.isEmpty {
+                        DispatchQueue.main.async {
+                            waiters.forEach { $0() }
+                        }
+                    }
+                case .waiting:
+                    // After iOS background suspension, port 17821 can sit in `.waiting` (e.g. EADDRINUSE)
+                    // instead of transitioning to `.failed`. Immediately fall back to an ephemeral port.
+                    self.stateLock.lock()
+                    let isCurrent = self.startGeneration == generation && self.listener === newListener
+                    if isCurrent && allowFallback && desiredPort != 0 {
                         self.listener = nil
-                        self.isStarting = false
-                        self.stateLock.unlock()
-                        onReadyOrFail()
+                    }
+                    self.stateLock.unlock()
+                    if isCurrent && allowFallback && desiredPort != 0 {
+                        newListener.cancel()
+                        self.startListener(on: 0, allowFallback: false, generation: generation)
+                    }
+                case .failed:
+                    self.stateLock.lock()
+                    let isCurrent = self.startGeneration == generation
+                    if self.listener === newListener {
+                        self.listener = nil
+                    }
+                    self.stateLock.unlock()
+                    newListener.cancel()
+                    guard isCurrent else { return }
+                    if allowFallback && desiredPort != 0 {
+                        self.startListener(on: 0, allowFallback: false, generation: generation)
+                    } else {
+                        self.finishStartupAttemptIfCurrent(generation: generation, succeeded: false)
                     }
                 case .cancelled:
                     self.stateLock.lock()
-                    if self.listener === newListener {
+                    let wasActive = self.listener === newListener
+                    if wasActive {
                         self.listener = nil
-                        self.isStarting = false
                     }
                     self.stateLock.unlock()
+                    if wasActive {
+                        self.finishStartupAttemptIfCurrent(generation: generation, succeeded: false)
+                    }
                 default:
                     break
                 }
@@ -154,17 +234,19 @@ final class SinkEmbeddedServer: @unchecked Sendable {
             }
 
             stateLock.lock()
+            guard startGeneration == generation else {
+                stateLock.unlock()
+                newListener.cancel()
+                return
+            }
             self.listener = newListener
             stateLock.unlock()
             newListener.start(queue: queue)
         } catch {
             if allowFallback && desiredPort != 0 {
-                startListener(on: 0, allowFallback: false, onReadyOrFail: onReadyOrFail)
+                startListener(on: 0, allowFallback: false, generation: generation)
             } else {
-                stateLock.lock()
-                isStarting = false
-                stateLock.unlock()
-                onReadyOrFail()
+                finishStartupAttemptIfCurrent(generation: generation, succeeded: false)
             }
         }
     }

@@ -458,9 +458,13 @@ final class AppCoordinator: ObservableObject {
                 hasActiveMedia: isAnyMediaActivelyPlaying
             )
         case .active:
-            // Re-ensure local loopback HTTP listener & embedded Sink WebView are alive after iOS suspension.
-            embeddedServer.ensureRunning()
-            sinkExtension.ensureEmbeddedWebViewHealthy()
+            // Re-ensure local loopback HTTP listener & embedded Sink WebView are alive after iOS suspension
+            // without blocking the main thread on unlock/foreground.
+            embeddedServer.ensureRunning { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.sinkExtension.ensureEmbeddedWebViewHealthy()
+                }
+            }
             // Never call AVAudioSession.setActive(true) on unlock — that steals audio focus from WebKit GPU.
             // Instead guard against any spurious WebKit pause during the lock -> unlock transition.
             mediaEngine.handleDidBecomeActive(settings: settings, webViews: allWebViewsIncludingSink)

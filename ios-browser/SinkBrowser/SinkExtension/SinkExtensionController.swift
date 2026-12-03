@@ -140,25 +140,20 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func ensureSinkWebViewLoaded() -> WKWebView {
-        SinkEmbeddedServer.shared.ensureRunning()
         if let sinkWebView {
             let expectedPort = Int(SinkEmbeddedServer.shared.port)
-            if let currentURL = sinkWebView.url,
+            if SinkEmbeddedServer.shared.isRunning,
+               let currentURL = sinkWebView.url,
                let host = currentURL.host?.lowercased(),
                (host == "127.0.0.1" || host == "localhost"),
                currentURL.port == expectedPort {
                 return sinkWebView
             }
-            if sinkWebView.url == nil && sinkWebView.isLoading {
+            if SinkEmbeddedServer.shared.isRunning, sinkWebView.url == nil && sinkWebView.isLoading {
                 return sinkWebView
             }
-            // Existing WebView drifted to a dead port or non-loopback URL: reload embedded SPA.
-            isWebViewPageReady = false
-            isAppReady = false
-            lastSyncedLibrarySignature = ""
-            fallbackFlushTask?.cancel()
-            sinkWebView.load(URLRequest(url: initialAppURL))
-            connectionStatus = "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
+            // Existing WebView drifted to a dead port, non-loopback URL, or server is restarting.
+            loadEmbeddedSPAWhenServerReady(in: sinkWebView)
             return sinkWebView
         }
 
@@ -178,41 +173,82 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         self.lastSyncedLibrarySignature = ""
         self.fallbackFlushTask?.cancel()
         self.sinkWebView = wv
-        wv.load(URLRequest(url: initialAppURL))
-        connectionStatus = "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
+        loadEmbeddedSPAWhenServerReady(in: wv)
         return wv
+    }
+
+    private func loadEmbeddedSPAWhenServerReady(in webView: WKWebView) {
+        let performLoad: @MainActor () -> Void = { [weak self, weak webView] in
+            guard let self, let webView, self.sinkWebView === webView else { return }
+            let expectedPort = Int(SinkEmbeddedServer.shared.port)
+            if let currentURL = webView.url,
+               Self.isLoopbackHost(currentURL.host),
+               currentURL.port == expectedPort,
+               (self.isAppReady || webView.isLoading) {
+                self.connectionStatus = "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
+                return
+            }
+            self.isWebViewPageReady = false
+            self.isAppReady = false
+            self.lastSyncedLibrarySignature = ""
+            self.fallbackFlushTask?.cancel()
+            webView.load(URLRequest(url: self.initialAppURL))
+            self.connectionStatus = "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
+        }
+
+        if SinkEmbeddedServer.shared.isRunning {
+            performLoad()
+        } else {
+            connectionStatus = "Запуск встроенного Синка…"
+            SinkEmbeddedServer.shared.ensureRunning {
+                Task { @MainActor in
+                    performLoad()
+                }
+            }
+        }
     }
 
     /// Verifies that the local loopback server is running and the embedded Sink WebView is still
     /// pointed at the active port (e.g. after returning from background or clearing website data).
     func ensureEmbeddedWebViewHealthy(forceReload: Bool = false) {
-        SinkEmbeddedServer.shared.ensureRunning()
-        if forceReload {
-            reloadSinkWebView()
-            return
-        }
-        guard let wv = sinkWebView else {
-            _ = ensureSinkWebViewLoaded()
-            return
-        }
-        let expectedPort = Int(SinkEmbeddedServer.shared.port)
-        let urlMatches = wv.url?.port == expectedPort
-            && Self.isLoopbackHost(wv.url?.host)
-        if !urlMatches || (!isAppReady && !wv.isLoading) {
-            reloadSinkWebView()
+        SinkEmbeddedServer.shared.ensureRunning { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if forceReload {
+                    self.reloadSinkWebView()
+                    return
+                }
+                guard let wv = self.sinkWebView else {
+                    _ = self.ensureSinkWebViewLoaded()
+                    return
+                }
+                let expectedPort = Int(SinkEmbeddedServer.shared.port)
+                let urlMatches = wv.url?.port == expectedPort
+                    && Self.isLoopbackHost(wv.url?.host)
+                if !urlMatches || (!self.isAppReady && !wv.isLoading) {
+                    self.reloadSinkWebView()
+                }
+            }
         }
     }
 
     func reloadSinkWebView() {
-        SinkEmbeddedServer.shared.ensureRunning()
         isWebViewPageReady = false
         isAppReady = false
         navigationRetryCount = 0
         lastSyncedLibrarySignature = ""
         fallbackFlushTask?.cancel()
-        let wv = ensureSinkWebViewLoaded()
-        wv.load(URLRequest(url: initialAppURL))
-        connectionStatus = "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
+        if let wv = sinkWebView {
+            SinkEmbeddedServer.shared.ensureRunning { [weak self, weak wv] in
+                Task { @MainActor [weak self, weak wv] in
+                    guard let self, let wv, self.sinkWebView === wv else { return }
+                    wv.load(URLRequest(url: self.initialAppURL))
+                    self.connectionStatus = "Встроенный Синк (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
+                }
+            }
+        } else {
+            _ = ensureSinkWebViewLoaded()
+        }
     }
 
     fileprivate func markWebViewNavigationFinished() {
@@ -247,7 +283,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(attempt) * 350_000_000)
             guard let self else { return }
-            SinkEmbeddedServer.shared.ensureRunning()
+            await SinkEmbeddedServer.shared.ensureRunningAsync()
             self.isWebViewPageReady = false
             self.isAppReady = false
             self.lastSyncedLibrarySignature = ""

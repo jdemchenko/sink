@@ -7,6 +7,16 @@ struct SinkImportTabView: View {
 
     @State private var urlInput: String = ""
     @State private var playlistName: String = ""
+    @State private var clipboardHint: String?
+
+    private func triggerImport() {
+        let trimmed = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !sink.isImporting else { return }
+        clipboardHint = nil
+        Task {
+            await sink.importURL(trimmed, customPlaylistName: playlistName)
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -53,21 +63,52 @@ struct SinkImportTabView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    TextField("https://open.spotify.com/playlist/...", text: $urlInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
+                    HStack(spacing: 8) {
+                        TextField("https://open.spotify.com/playlist/...", text: $urlInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .submitLabel(.go)
+                            .onSubmit {
+                                triggerImport()
+                            }
+
+                        if !urlInput.isEmpty {
+                            Button {
+                                urlInput = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(12)
+                    .background(SinkTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    TextField("Название плейлиста (необязательно)", text: $playlistName)
+                        .submitLabel(.go)
+                        .onSubmit {
+                            triggerImport()
+                        }
                         .padding(12)
                         .background(SinkTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-                    TextField("Название плейлиста (необязательно)", text: $playlistName)
-                        .padding(12)
-                        .background(SinkTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    if let clipboardHint {
+                        Text(clipboardHint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
 
                     HStack(spacing: 10) {
                         Button {
-                            if let pasted = UIPasteboard.general.string {
+                            if let pasted = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !pasted.isEmpty {
                                 urlInput = pasted
+                                clipboardHint = nil
+                            } else {
+                                clipboardHint = "Буфер обмена пуст"
                             }
                         } label: {
                             Label("Вставить", systemImage: "doc.on.clipboard")
@@ -76,9 +117,7 @@ struct SinkImportTabView: View {
                         .buttonStyle(.bordered)
 
                         Button {
-                            Task {
-                                await sink.importURL(urlInput, customPlaylistName: playlistName)
-                            }
+                            triggerImport()
                         } label: {
                             if sink.isImporting {
                                 ProgressView()
@@ -145,6 +184,13 @@ struct SinkImportTabView: View {
                 }
             }
             .padding(16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: sink.activeImportJob?.status) { status in
+            if status == "succeeded" {
+                urlInput = ""
+                playlistName = ""
+            }
         }
     }
 }

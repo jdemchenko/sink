@@ -39,6 +39,16 @@ struct SinkLibraryTabView: View {
                         .foregroundStyle(.secondary)
                     TextField("Поиск по плейлистам и трекам", text: $searchText)
                         .textInputAutocapitalization(.never)
+                    if !searchText.isEmpty {
+                        Button {
+                            searchText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
 
@@ -94,16 +104,35 @@ struct SinkLibraryTabView: View {
                             }
                             .padding(.vertical, 2)
                         }
+                        .contextMenu {
+                            if let firstPlayable = tracks.first(where: \.isPlayable) {
+                                Button {
+                                    sink.playTrack(firstPlayable, in: playlist)
+                                    sink.selectedTab = .player
+                                } label: {
+                                    Label("Слушать с начала", systemImage: "play.fill")
+                                }
+                                Button {
+                                    sink.shufflePlaylist(playlist)
+                                    sink.selectedTab = .player
+                                } label: {
+                                    Label("Перемешать", systemImage: "shuffle")
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func playlistDetailView(_ playlist: SinkPlaylist) -> some View {
         let tracks = sink.library.tracks(for: playlist)
+        let firstPlayable = tracks.first(where: \.isPlayable)
         let sharedCovers = sink.library.sharedArtworkURLs(for: playlist)
+        let totalMinutes = max(0, Int(tracks.reduce(0.0) { $0 + max(0, $1.durationSec) } / 60.0))
 
         return VStack(spacing: 0) {
             HStack {
@@ -114,20 +143,44 @@ struct SinkLibraryTabView: View {
                         .font(.subheadline.weight(.semibold))
                 }
                 Spacer()
+                Text(totalMinutes > 0 ? "\(tracks.count) треков · \(totalMinutes) мин" : "\(tracks.count) треков")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            HStack(spacing: 10) {
                 Button {
-                    guard tracks.contains(where: \.isPlayable) else { return }
+                    guard let firstPlayable else { return }
+                    sink.playTrack(firstPlayable, in: playlist)
+                    sink.selectedTab = .player
+                } label: {
+                    Label("Слушать", systemImage: "play.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 2)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(SinkTheme.teal)
+                .disabled(firstPlayable == nil)
+
+                Button {
+                    guard firstPlayable != nil else { return }
                     sink.shufflePlaylist(playlist)
                     sink.selectedTab = .player
                 } label: {
                     Label("Перемешать", systemImage: "shuffle")
                         .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 2)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
                 .tint(SinkTheme.teal)
-                .disabled(!tracks.contains(where: \.isPlayable))
+                .disabled(firstPlayable == nil)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
+            .padding(.bottom, 10)
 
             List {
                 Section(playlist.name) {

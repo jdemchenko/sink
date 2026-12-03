@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SinkPlayerTabView: View {
     @ObservedObject var sink: SinkExtensionController
@@ -15,16 +16,24 @@ struct SinkPlayerTabView: View {
     private var displayedPos: Double { isScrubbing ? draftPosition : sink.player.positionSec }
     private var canSeek: Bool { track != nil && knownDuration > 0 }
 
+    private func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
+        let gen = UIImpactFeedbackGenerator(style: style)
+        gen.impactOccurred()
+    }
+
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                backgroundStatusBanner
+                if !backgroundAudioEnabled {
+                    backgroundWarningBanner
+                }
 
                 if let embedError = sink.player.embedError, !embedError.isEmpty {
                     embedErrorBanner(embedError)
                 }
 
                 artworkHero
+                    .padding(.top, backgroundAudioEnabled ? 8 : 0)
 
                 VStack(spacing: 6) {
                     Text(track?.title ?? "Ничего не играет")
@@ -77,6 +86,7 @@ struct SinkPlayerTabView: View {
                 // Transport controls (sticky shuffle, prev, play/pause, next, repeat)
                 HStack(spacing: 22) {
                     Button {
+                        impact(.light)
                         sink.toggleShuffle()
                     } label: {
                         Image(systemName: "shuffle")
@@ -91,6 +101,7 @@ struct SinkPlayerTabView: View {
                     .accessibilityLabel("Перемешивание")
 
                     Button {
+                        impact(.light)
                         sink.prevTrack()
                     } label: {
                         Image(systemName: "backward.end.fill")
@@ -102,6 +113,7 @@ struct SinkPlayerTabView: View {
                     .accessibilityLabel("Предыдущий трек")
 
                     Button {
+                        impact(.medium)
                         sink.togglePlay()
                     } label: {
                         Image(systemName: sink.player.isPlaying ? "pause.fill" : "play.fill")
@@ -114,6 +126,7 @@ struct SinkPlayerTabView: View {
                     .accessibilityLabel(sink.player.isPlaying ? "Пауза" : "Играть")
 
                     Button {
+                        impact(.light)
                         sink.nextTrack()
                     } label: {
                         Image(systemName: "forward.end.fill")
@@ -125,6 +138,7 @@ struct SinkPlayerTabView: View {
                     .accessibilityLabel("Следующий трек")
 
                     Button {
+                        impact(.light)
                         sink.toggleRepeat()
                     } label: {
                         Image(systemName: "repeat")
@@ -181,28 +195,60 @@ struct SinkPlayerTabView: View {
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 20)
 
-                if track == nil && sink.library.playlists.isEmpty {
-                    HStack(spacing: 10) {
+                if track == nil {
+                    if sink.library.playlists.isEmpty {
+                        HStack(spacing: 10) {
+                            Button {
+                                sink.selectedTab = .importLink
+                            } label: {
+                                Label("Импортировать", systemImage: "link.badge.plus")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(SinkTheme.teal)
+
+                            Button {
+                                sink.loadDemoPlaylist()
+                            } label: {
+                                Label("Пример", systemImage: "sparkles")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .padding(.horizontal, 20)
+                    } else {
                         Button {
-                            sink.selectedTab = .importLink
+                            sink.selectedTab = .library
                         } label: {
-                            Label("Импортировать", systemImage: "link.badge.plus")
+                            Label("Открыть медиатеку", systemImage: "music.note.list")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(SinkTheme.teal)
-
-                        Button {
-                            sink.loadDemoPlaylist()
-                        } label: {
-                            Label("Пример", systemImage: "sparkles")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
+                        .padding(.horizontal, 20)
                     }
-                    .padding(.horizontal, 20)
+                }
+
+                if backgroundAudioEnabled {
+                    Button(action: onOpenSettings) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(SinkTheme.tealBright)
+                                .frame(width: 6, height: 6)
+                            Text("Фоновый звук активен · экран блокировки")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(SinkTheme.surfaceCard, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
                 }
             }
             .padding(.vertical, 16)
@@ -317,18 +363,16 @@ struct SinkPlayerTabView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private var backgroundStatusBanner: some View {
+    private var backgroundWarningBanner: some View {
         Button(action: onOpenSettings) {
             HStack(spacing: 10) {
-                Image(systemName: backgroundAudioEnabled ? "lock.shield.fill" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(backgroundAudioEnabled ? SinkTheme.tealBright : SinkTheme.warning)
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(SinkTheme.warning)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(backgroundAudioEnabled ? "Фоновый звук активен" : "Фоновый звук отключён")
+                    Text("Фоновый звук отключён")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(backgroundAudioEnabled
-                         ? "Защита всех фреймов + экран блокировки (Now Playing)"
-                         : "Включите в настройках, чтобы звук не гас при блокировке")
+                    Text("Включите в настройках, чтобы музыка играла при блокировке экрана")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -339,7 +383,7 @@ struct SinkPlayerTabView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(SinkTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(SinkTheme.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .padding(.horizontal, 20)
         }
         .buttonStyle(.plain)
@@ -359,7 +403,7 @@ struct SinkPlayerTabView: View {
                 artworkPlaceholder
             }
         }
-        .frame(width: 210, height: 210)
+        .frame(width: 230, height: 230)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .shadow(color: SinkTheme.ink.opacity(0.24), radius: 18, y: 10)
     }

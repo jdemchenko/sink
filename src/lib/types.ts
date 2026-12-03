@@ -13,6 +13,7 @@ export type Track = {
   artworkUrl?: string
   sourceUrl?: string
   platform?: 'spotify' | 'yandex' | 'youtube' | 'demo'
+  lyrics?: string
 }
 
 export type Playlist = {

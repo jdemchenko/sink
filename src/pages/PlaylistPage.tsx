@@ -30,9 +30,16 @@ export function PlaylistPage() {
     renamePlaylist,
     deletePlaylist,
     removeTrackFromPlaylist,
+    lyricsTrackId,
+    openLyrics,
     activeImport,
   } = useApp()
   const playlist = getPlaylist(id)
+  const tracks = useMemo(
+    () => (playlist ? playlist.trackIds.map((tid) => library.tracks[tid]).filter(Boolean) : []),
+    [playlist, library.tracks],
+  )
+  const sharedArt = useMemo(() => sharedArtworkUrls(tracks), [tracks])
   const importingHere =
     activeImport &&
     activeImport.playlistId === id &&
@@ -51,7 +58,6 @@ export function PlaylistPage() {
     )
   }
 
-  const tracks = playlist.trackIds.map((tid) => library.tracks[tid]).filter(Boolean)
   // Embed failures are device-local — treat youtubeId tracks as playable even if a
   // prior session stamped embed_unavailable (bot-check / cookies variance).
   const matched = tracks.filter(
@@ -61,7 +67,6 @@ export function PlaylistPage() {
     (t) => t.matchStatus === 'unmatched' || (!t.youtubeId && t.matchStatus !== 'embed_unavailable'),
   )
   const playableQueue = matched.map((t) => t.id)
-  const sharedArt = useMemo(() => sharedArtworkUrls(tracks), [tracks])
   const canPlayInApp = (t: (typeof tracks)[number]) =>
     Boolean(t.youtubeId) && t.matchStatus !== 'unmatched'
   const statsParts = [
@@ -164,6 +169,14 @@ export function PlaylistPage() {
                   <span className="section-note" style={{ flexShrink: 0 }}>
                     {formatDuration(track.durationSec)}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn--ghost track-row__lyrics ${track.lyrics ? 'has-lyrics' : ''} ${lyricsTrackId === track.id ? 'is-active' : ''}`}
+                  aria-label={`Слова: ${track.title}`}
+                  onClick={() => openLyrics(track.id)}
+                >
+                  Слова
                 </button>
                 {track.youtubeId && (
                   <a

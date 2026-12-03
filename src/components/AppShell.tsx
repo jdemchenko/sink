@@ -1,5 +1,8 @@
+import { useMemo } from 'react'
 import { Outlet, NavLink, useNavigate } from 'react-router-dom'
 import { BrandMark } from './BrandMark'
+import { artworkForTrack, sharedArtworkUrls } from './CoverThumb'
+import { LyricsSheet } from './LyricsSheet'
 import { MobileTabBar } from './MobileTabBar'
 import { PlayerChrome } from './PlayerChrome'
 import { useApp } from '../lib/AppContext'
@@ -11,6 +14,10 @@ export function AppShell() {
   const {
     library,
     player,
+    lyricsTrackId,
+    openLyrics,
+    closeLyrics,
+    setTrackLyrics,
     togglePlay,
     toggleShuffle,
     toggleRepeat,
@@ -24,6 +31,20 @@ export function AppShell() {
 
   const track = player.currentTrackId ? library.tracks[player.currentTrackId] ?? null : null
   const queueTracks = player.queue.map((id) => library.tracks[id]).filter(Boolean)
+  const lyricsTrack = lyricsTrackId ? library.tracks[lyricsTrackId] ?? null : null
+  const allTracks = useMemo(() => Object.values(library.tracks), [library.tracks])
+  const sharedArt = useMemo(() => sharedArtworkUrls(allTracks), [allTracks])
+  const lyricsCoverUrl = lyricsTrack ? artworkForTrack(lyricsTrack, sharedArt) : undefined
+  const lyricsOpenForCurrent = Boolean(track && lyricsTrack && lyricsTrack.id === track.id)
+
+  function handleToggleCurrentLyrics() {
+    if (!track) return
+    if (lyricsOpenForCurrent) {
+      closeLyrics()
+    } else {
+      openLyrics(track.id, { followCurrent: true })
+    }
+  }
 
   return (
     <div className="app-shell">
@@ -49,6 +70,15 @@ export function AppShell() {
         <Outlet />
       </main>
 
+      <LyricsSheet
+        track={lyricsTrack}
+        coverUrl={lyricsCoverUrl}
+        onSave={(id, text) => setTrackLyrics(id, text)}
+        onClear={(id) => setTrackLyrics(id, null)}
+        onPinTrack={(id) => openLyrics(id, { followCurrent: false })}
+        onClose={closeLyrics}
+      />
+
       <PlayerChrome
         track={track}
         queueTracks={queueTracks}
@@ -58,6 +88,7 @@ export function AppShell() {
         positionSec={player.positionSec}
         queueCount={player.queue.length}
         videoOpen={player.videoOpen}
+        lyricsOpen={lyricsOpenForCurrent}
         embedError={player.embedError}
         onTogglePlay={togglePlay}
         onPrev={skipPrev}
@@ -66,6 +97,7 @@ export function AppShell() {
         onToggleRepeat={toggleRepeat}
         onToggleVideo={toggleVideo}
         onCloseVideo={closeVideo}
+        onToggleLyrics={handleToggleCurrentLyrics}
         onSeek={seekTo}
         onOpenQueue={() => navigate('/app/queue')}
         onClearError={clearEmbedError}

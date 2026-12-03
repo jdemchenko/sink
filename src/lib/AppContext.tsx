@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { startImport, stepImport } from './api'
+import { normalizeLyrics } from './lyrics'
 import {
   defaultPlayer,
   loadLibrary,
@@ -73,6 +74,10 @@ type AppContextValue = {
   registerYtSeek: (fn: ((sec: number) => void) | null) => void
   reportEmbedError: (message: string) => void
   clearEmbedError: () => void
+  lyricsTrackId: string | null
+  openLyrics: (trackId: string, opts?: { followCurrent?: boolean }) => void
+  closeLyrics: () => void
+  setTrackLyrics: (trackId: string, lyrics: string | null | undefined) => void
 }
 
 function shuffleIds(ids: string[]): string[] {
@@ -105,6 +110,10 @@ const AppContext = createContext<AppContextValue | null>(null)
 export function AppProvider({ children }: { children: ReactNode }) {
   const [library, setLibrary] = useState<LibraryState>(() => loadLibrary())
   const [player, setPlayer] = useState<PlayerState>(() => loadPlayer())
+  const [lyricsTarget, setLyricsTarget] = useState<{
+    trackId: string
+    followCurrent: boolean
+  } | null>(null)
   const [activeImport, setActiveImport] = useState<ImportJobClient | null>(null)
   const [importBusy, setImportBusy] = useState(false)
   const importRunRef = useRef(0)
@@ -137,6 +146,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const clearLibrary = useCallback(() => {
     setLibrary({ playlists: [], tracks: {} })
     setPlayer(defaultPlayer())
+    setLyricsTarget(null)
   }, [])
 
   const replaceLibrary = useCallback((next: LibraryState) => {
@@ -158,6 +168,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const tracks = { ...prev.tracks }
       const trackIds: string[] = []
       for (const t of job.tracks) {
+        const existingLyrics = prev.tracks[t.id]?.lyrics
         const track: Track = {
           id: t.id,
           title: t.title,
@@ -171,6 +182,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           artworkUrl: t.artworkUrl,
           sourceUrl: t.sourceUrl,
           platform: t.platform,
+          ...(existingLyrics ? { lyrics: existingLyrics } : {}),
         }
         tracks[track.id] = track
         trackIds.push(track.id)
@@ -547,6 +559,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const openLyrics = useCallback((trackId: string, opts?: { followCurrent?: boolean }) => {
+    setLyricsTarget({
+      trackId,
+      followCurrent: Boolean(opts?.followCurrent),
+    })
+  }, [])
+
+  const closeLyrics = useCallback(() => {
+    setLyricsTarget(null)
+  }, [])
+
+  const setTrackLyrics = useCallback((trackId: string, rawLyrics: string | null | undefined) => {
+    const normalized = normalizeLyrics(rawLyrics)
+    setLibrary((prev) => {
+      const existing = prev.tracks[trackId]
+      if (!existing) return prev
+      if (normalized === existing.lyrics) return prev
+      const nextTrack: Track = { ...existing }
+      if (normalized) nextTrack.lyrics = normalized
+      else delete nextTrack.lyrics
+      return {
+        ...prev,
+        tracks: {
+          ...prev.tracks,
+          [trackId]: nextTrack,
+        },
+      }
+    })
+  }, [])
+
+  const lyricsTrackId = lyricsTarget
+    ? lyricsTarget.followCurrent && player.currentTrackId
+      ? player.currentTrackId
+      : lyricsTarget.trackId
+    : null
+
   const value = useMemo(
     () => ({
       library,
@@ -578,6 +626,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       registerYtSeek,
       reportEmbedError,
       clearEmbedError,
+      lyricsTrackId,
+      openLyrics,
+      closeLyrics,
+      setTrackLyrics,
     }),
     [
       library,
@@ -609,6 +661,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       registerYtSeek,
       reportEmbedError,
       clearEmbedError,
+      lyricsTrackId,
+      openLyrics,
+      closeLyrics,
+      setTrackLyrics,
     ],
   )
 

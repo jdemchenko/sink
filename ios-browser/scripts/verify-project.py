@@ -192,14 +192,26 @@ for top in ("SinkBrowser", "SinkBrowserTests"):
             if ".playbackState =" in raw:
                 errors.append(f"macOS-only MPNowPlayingInfoCenter.playbackState used in {rel}")
 
-# 6. Validate ContentBlockerManager WKContentRuleList JSON & WebKit regex subset
+# 6. Validate ContentBlockerManager WKContentRuleList JSON & strict WebKit DFA regex subset
 cb_path = os.path.join(ROOT, "SinkBrowser", "Browser", "ContentBlockerManager.swift")
 with open(cb_path, "r", encoding="utf-8") as f:
     cb_raw = f.read()
+
+def validate_webkit_url_filter(label, uf):
+    if not uf or not all(ord(c) < 128 for c in uf):
+        errors.append(f"{label}: url-filter must be non-empty ASCII: {uf!r}")
+    # WebKit URLFilterParser forbids disjunctions (`|`), non-capturing/lookaround groups,
+    # shorthand classes (\d, \w, \s), and counted quantifiers ({m,n}).
+    for bad_tok in ("|", "(?:", "(?=", "(?!", "\\d", "\\w", "\\s", "{", "}"):
+        if bad_tok in uf:
+            errors.append(f"{label}: url-filter uses unsupported WebKit regex token {bad_tok!r}: {uf!r}")
+    try:
+        re.compile(uf)
+    except re.error as rex:
+        errors.append(f"{label}: invalid regex in url-filter {uf!r}: {rex}")
+
 m_cb = re.search(r'adBlockRulesJSON\s*=\s*#"""\n(.*?)\n\s*"""#', cb_raw, re.DOTALL)
-if not m_cb:
-    errors.append("ContentBlockerManager.swift missing adBlockRulesJSON raw multiline string")
-else:
+if m_cb:
     raw_lines = m_cb.group(1).splitlines()
     non_empty = [ln for ln in raw_lines if ln.strip()]
     indent = min(len(ln) - len(ln.lstrip(" ")) for ln in non_empty) if non_empty else 0
@@ -214,18 +226,13 @@ else:
         for idx, rule in enumerate(rules):
             trig = rule.get("trigger", {})
             act = rule.get("action", {})
-            uf = trig.get("url-filter", "")
-            if not uf or not all(ord(c) < 128 for c in uf):
-                errors.append(f"Rule {idx}: url-filter must be non-empty ASCII")
-            for bad_tok in ("(?:", "(?=", "(?!", "\\d", "\\w", "\\s"):
-                if bad_tok in uf:
-                    errors.append(f"Rule {idx}: url-filter uses unsupported WebKit regex token {bad_tok}")
-            try:
-                re.compile(uf)
-            except re.error as rex:
-                errors.append(f"Rule {idx}: invalid regex in url-filter: {rex}")
+            validate_webkit_url_filter(f"Rule {idx}", trig.get("url-filter", ""))
             if "if-domain" in trig and "unless-domain" in trig:
                 errors.append(f"Rule {idx}: cannot combine if-domain and unless-domain")
+            for dom_key in ("if-domain", "unless-domain"):
+                for dom in trig.get(dom_key, []):
+                    if not dom or dom != dom.lower() or not all(ord(c) < 128 for c in dom):
+                        errors.append(f"Rule {idx}: {dom_key} entry must be lowercase ASCII: {dom!r}")
             for rt in trig.get("resource-type", []):
                 if rt not in valid_res_types:
                     errors.append(f"Rule {idx}: invalid resource-type {rt}")
@@ -238,6 +245,46 @@ else:
                 errors.append(f"Rule {idx}: css-display-none missing selector")
     except Exception as exc:
         errors.append(f"ContentBlockerManager.adBlockRulesJSON invalid JSON: {exc}")
+else:
+    # Programmatic rule builder path: validate every url-filter literal and domain list
+    if "adBlockRulesJSON: String" not in cb_raw:
+        errors.append("ContentBlockerManager.swift missing adBlockRulesJSON definition")
+    url_filter_literals = re.findall(r'"(\^https\?://[^"]+)"', cb_raw)
+    if len(url_filter_literals) < 8:
+        errors.append(f"ContentBlockerManager.swift expected programmatic url-filter templates (>=8), got {len(url_filter_literals)}")
+    for idx, raw_uf in enumerate(url_filter_literals):
+        # Substitute Swift interpolations like \(escapeHost(domain)) with concrete safe sample tokens
+        sample_uf = (
+            raw_uf
+            .replace(r"\(escapeHost(domain))", r"example\.com")
+            .replace(r"\(escapeHost(ytAdHost))", r"ads\.example\.com")
+            .replace(r"\(path)", "/api/stats/ads")
+            .replace(r"\(param)", "oad=")
+            .replace(r"\\", "\\")
+        )
+        validate_webkit_url_filter(f"Programmatic url-filter #{idx}", sample_uf)
+    for list_name in (
+        "thirdPartyAdDomains",
+        "yandexThirdPartyAdDomains",
+        "popAndRedirectAdDomains",
+        "thirdPartyTrackerDomains",
+        "streamingIfDomains",
+        "yandexUnlessDomains",
+        "loopbackUnlessDomains",
+    ):
+        m_list = re.search(rf"{list_name}\b[^=]*=\s*\[(.*?)\]", cb_raw, re.DOTALL)
+        if not m_list:
+            errors.append(f"ContentBlockerManager.swift missing domain list {list_name}")
+            continue
+        entries = re.findall(r'"([^"]+)"', m_list.group(1))
+        if not entries:
+            errors.append(f"ContentBlockerManager.swift empty domain list {list_name}")
+        for dom in entries:
+            if not dom or dom != dom.lower() or not all(ord(c) < 128 for c in dom) or "|" in dom:
+                errors.append(f"ContentBlockerManager.swift invalid domain in {list_name}: {dom!r}")
+            if not dom.startswith("*"):
+                escaped = dom.replace(".", r"\.")
+                validate_webkit_url_filter(f"{list_name}:{dom}", rf"^https?://([^:/]+\.)?{escaped}[:/?#]")
 
 if errors:
     print("VERIFICATION FAILED:")

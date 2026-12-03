@@ -6,11 +6,12 @@ import Foundation
 ///
 /// Key rules:
 /// - Configure `.playback` (WITHOUT `.longFormAudio` and WITHOUT `.mixWithOthers`) and activate it
-///   ONCE at launch (before any WebKit media starts) so iOS registers the app as a background-audio
-///   playback app with `UIBackgroundModes: audio` and never suspends WebContent during brief
-///   screen-lock transitions.
+///   ONCE at launch on a serial background queue (avoiding `AVAudioSession_iOS.mm` main-thread UI
+///   unresponsiveness warnings) so iOS registers the app as a background-audio playback app with
+///   `UIBackgroundModes: audio` and never suspends WebContent during brief screen-lock transitions.
 /// - NEVER call `setActive(true)` during active foreground WebKit playback or on screen unlock
 ///   (`didBecomeActive`), which would preempt WebKit GPU's active audio pipeline.
+/// - NEVER call `setActive(false)`.
 /// - Observe `AVAudioSession.interruptionNotification` so real interruptions (phone calls, Siri,
 ///   alarms, another app explicitly taking audio focus) pause auto-resume cleanly and resume only
 ///   when `.ended` carries `.shouldResume`.
@@ -23,6 +24,7 @@ final class AudioSessionManager {
 
     private var hasConfiguredCategory = false
     private var isObservingNotifications = false
+    private let sessionQueue = DispatchQueue(label: "bot.grok.sink.audioSession", qos: .userInitiated)
 
     private init() {}
 
@@ -31,33 +33,37 @@ final class AudioSessionManager {
         guard !hasConfiguredCategory else { return }
         hasConfiguredCategory = true
 
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .default, options: [])
-            try session.setActive(true)
-        } catch {
-            print("[AudioSessionManager] Initial playback session note: \(error)")
+        sessionQueue.async {
+            let session = AVAudioSession.sharedInstance()
+            do {
+                try session.setCategory(.playback, mode: .default, options: [])
+                try session.setActive(true)
+            } catch {
+                print("[AudioSessionManager] Initial playback session note: \(error)")
+            }
         }
 
         installObserversIfNeeded()
     }
 
-    /// Re-assert `.playback` category and activate ONLY after an audio interruption ends or when
-    /// preparing to enter background if the session was previously deactivated by the OS.
+    /// Re-assert `.playback` category and activate ONLY when preparing to enter background if the
+    /// session was previously deactivated by the OS and no other app is currently playing.
     func ensurePlaybackCategoryActiveForBackground() {
-        let session = AVAudioSession.sharedInstance()
-        if session.category != .playback {
-            do {
-                try session.setCategory(.playback, mode: .default, options: [])
-            } catch {
-                print("[AudioSessionManager] Category restore note: \(error)")
+        sessionQueue.async {
+            let session = AVAudioSession.sharedInstance()
+            if session.category != .playback {
+                do {
+                    try session.setCategory(.playback, mode: .default, options: [])
+                } catch {
+                    print("[AudioSessionManager] Category restore note: \(error)")
+                }
             }
-        }
-        if !session.isOtherAudioPlaying {
-            do {
-                try session.setActive(true)
-            } catch {
-                print("[AudioSessionManager] Background activate note: \(error)")
+            if !session.isOtherAudioPlaying {
+                do {
+                    try session.setActive(true)
+                } catch {
+                    print("[AudioSessionManager] Background activate note: \(error)")
+                }
             }
         }
     }
@@ -87,11 +93,13 @@ final class AudioSessionManager {
                     self.onInterruptionBegan?()
                 case .ended:
                     if shouldResume {
-                        do {
-                            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
-                            try AVAudioSession.sharedInstance().setActive(true)
-                        } catch {
-                            print("[AudioSessionManager] Post-interruption activate note: \(error)")
+                        self.sessionQueue.async {
+                            do {
+                                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+                                try AVAudioSession.sharedInstance().setActive(true)
+                            } catch {
+                                print("[AudioSessionManager] Post-interruption activate note: \(error)")
+                            }
                         }
                     }
                     self.onInterruptionEnded?(shouldResume)

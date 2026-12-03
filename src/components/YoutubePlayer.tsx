@@ -66,7 +66,8 @@ function loadYoutubeApi(): Promise<void> {
 
 const PRIMARY_EMBED_HOST = 'https://www.youtube.com'
 const FALLBACK_EMBED_HOST = 'https://www.youtube-nocookie.com'
-const COLD_START_KICK_DELAYS_MS = [350, 900, 1800, 3200]
+const COLD_START_KICK_DELAYS_MS = [220, 650, 1300, 2300, 3800]
+const TRACK_SWITCH_PAUSE_GRACE_MS = 2600
 
 /**
  * Hidden/sheet YouTube IFrame controller.
@@ -97,6 +98,8 @@ export function YoutubePlayer() {
   const sawPlayingRef = useRef(false)
   const wantPlayRef = useRef(false)
   const resumeAttemptsRef = useRef(0)
+  const trackSwitchAtRef = useRef(0)
+  const reloadRetriedForVideoRef = useRef<string | null>(null)
   const playerErroredRef = useRef(false)
   const embedHostRef = useRef<string>(PRIMARY_EMBED_HOST)
   const fallbackAttemptedVideoRef = useRef<string | null>(null)
@@ -203,9 +206,32 @@ export function YoutubePlayer() {
           const st =
             readyRef.current && typeof p.getPlayerState === 'function' ? p.getPlayerState() : -1
           // -1 = unstarted, 2 = paused, 5 = cued: kick both IFrame API playVideo() and
-          // in-iframe media/button click (overcomes iOS mobile embed autoplay gate).
+          // in-iframe media/movie_player play (overcomes iOS mobile embed autoplay gate).
           if (st === -1 || st === 2 || st === 5) {
             resumeAttemptsRef.current += 1
+            const curVid = youtubeIdRef.current
+            // If loadVideoById stalled in UNSTARTED/CUED on iOS WKWebView, re-issue loadVideoById
+            // once at ~1.3s and rebuild the YT.Player cleanly at ~2.3s (matching manual Play retry).
+            if (
+              attemptIdx === 2 &&
+              readyRef.current &&
+              curVid &&
+              (st === -1 || st === 5) &&
+              reloadRetriedForVideoRef.current !== curVid &&
+              typeof p.loadVideoById === 'function'
+            ) {
+              reloadRetriedForVideoRef.current = curVid
+              trackSwitchAtRef.current = Date.now()
+              p.loadVideoById(curVid)
+              kickNativeIframePlayback()
+              scheduleColdStartKick(attemptIdx + 1)
+              return
+            }
+            if (attemptIdx === 3 && st === -1 && curVid) {
+              destroyPlayerInstance()
+              void ensurePlayer()
+              return
+            }
             if (readyRef.current) {
               p.playVideo?.()
             }
@@ -385,6 +411,7 @@ export function YoutubePlayer() {
         // autoplay load with a redundant loadVideoById() call on cold start.
         videoIdRef.current = initialVideoId ?? null
         loadedTrackIdRef.current = initialTrackId
+        trackSwitchAtRef.current = initialAutoplay === 1 ? Date.now() : 0
         if (initialAutoplay === 1) {
           kickNativeIframePlayback()
         }
@@ -429,9 +456,20 @@ export function YoutubePlayer() {
               const cued = YT?.CUED ?? 5
 
               if (e.data === playing) {
+                // Ignore stale PLAYING events still belonging to the outgoing video right after
+                // loadVideoById() — accepting them early cancels autoplay kicks and lets the
+                // incoming video's initial PAUSED event flip React isPlaying to false.
+                const loadedVid =
+                  typeof playerRef.current?.getVideoData === 'function'
+                    ? playerRef.current.getVideoData()?.video_id
+                    : undefined
+                if (loadedVid && youtubeIdRef.current && loadedVid !== youtubeIdRef.current) {
+                  return
+                }
                 playerErroredRef.current = false
                 sawPlayingRef.current = true
                 resumeAttemptsRef.current = 0
+                reloadRetriedForVideoRef.current = null
                 clearBotWallTimer()
                 clearFailureTimer()
                 hydrateDurationIfNeeded(playerRef.current)
@@ -447,7 +485,7 @@ export function YoutubePlayer() {
 
               if (e.data === cued) {
                 hydrateDurationIfNeeded(playerRef.current)
-                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 5) {
+                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 8) {
                   resumeAttemptsRef.current += 1
                   try {
                     playerRef.current?.playVideo()
@@ -465,6 +503,9 @@ export function YoutubePlayer() {
                 const inBackgroundLock = Boolean(
                   guard?.isInBackgroundTransition?.() || guard?.isInBackgroundLock?.(),
                 )
+                const inRecentTrackSwitch =
+                  trackSwitchAtRef.current > 0 &&
+                  Date.now() - trackSwitchAtRef.current < TRACK_SWITCH_PAUSE_GRACE_MS
                 // During iOS screen-lock / background / unlock transitions, WebKit can emit
                 // PAUSED even while the user never tapped Pause. Never drop React isPlaying
                 // (which would trigger markUserPause() + pauseVideo() and hard-stop audio);
@@ -481,20 +522,18 @@ export function YoutubePlayer() {
                   }
                   return
                 }
-                // loadVideoById often emits a transient PAUSED — don't drop isPlaying
-                // or the next track sits idle until the user hits play again.
-                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 5) {
-                  resumeAttemptsRef.current += 1
-                  try {
-                    playerRef.current?.playVideo()
-                  } catch {
-                    /* ignore */
+                // loadVideoById often emits a transient PAUSED (even briefly after PLAYING on iOS
+                // WKWebView) — don't drop isPlaying or the next track stalls until a 2nd Play tap.
+                if (wantPlayRef.current && !explicitPause && (!sawPlayingRef.current || inRecentTrackSwitch)) {
+                  if (resumeAttemptsRef.current < 8) {
+                    resumeAttemptsRef.current += 1
+                    try {
+                      playerRef.current?.playVideo()
+                    } catch {
+                      /* ignore */
+                    }
+                    kickNativeIframePlayback()
                   }
-                  kickNativeIframePlayback()
-                  return
-                }
-                if (wantPlayRef.current && !sawPlayingRef.current) {
-                  // Likely bot-wall / consent interstitial — don't spin playVideo forever.
                   return
                 }
                 setPlayingRef.current(false)
@@ -566,8 +605,10 @@ export function YoutubePlayer() {
         clearFailureTimer()
         clearBotWallTimer()
         fallbackAttemptedVideoRef.current = null
+        reloadRetriedForVideoRef.current = null
         resumeAttemptsRef.current = 0
         sawPlayingRef.current = false
+        trackSwitchAtRef.current = shouldPlay ? Date.now() : 0
         // If the previous YT.Player instance entered an error state, destroy and rebuild cleanly
         // so loadVideoById cannot silently stall on a broken iframe.
         if (playerErroredRef.current || typeof p.loadVideoById !== 'function') {
@@ -613,6 +654,7 @@ export function YoutubePlayer() {
       } else {
         clearBotWallTimer()
         clearFailureTimer()
+        trackSwitchAtRef.current = 0
         try {
           const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
           guard?.markUserPause?.()

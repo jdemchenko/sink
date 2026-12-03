@@ -446,64 +446,78 @@
       return runOrQueue((app) => app.pause());
     },
 
-    nextTrack: () => {
+    nextTrack: (expectedTrackId) => {
       ensureAppShellRoute();
       armMediaGuardForTrackSwitch();
-      if (window.__sinkApp) {
-        const ok = window.__sinkApp.nextTrack();
-        if (ok) {
-          window.setTimeout(kickEmbeddedIframePlay, 260);
-          window.setTimeout(kickEmbeddedIframePlay, 750);
+      const scheduleKicks = () => {
+        window.setTimeout(kickEmbeddedIframePlay, 240);
+        window.setTimeout(kickEmbeddedIframePlay, 800);
+        window.setTimeout(kickEmbeddedIframePlay, 1600);
+      };
+      const runWithApp = (app) => {
+        const ok = app.nextTrack();
+        // If native Swift resolved a specific target track (e.g. right after cold start or 18+
+        // account playback where SPA state lagged behind), snap SPA to the exact expected track.
+        if (expectedTrackId && typeof app.getState === 'function') {
+          window.setTimeout(() => {
+            try {
+              const st = app.getState();
+              if (st && st.player && st.player.currentTrackId !== expectedTrackId) {
+                app.playTrackById(expectedTrackId);
+              }
+            } catch (_) {}
+          }, 30);
         }
+        if (ok) scheduleKicks();
+        return ok;
+      };
+      if (window.__sinkApp) {
+        const ok = runWithApp(window.__sinkApp);
         scheduleEmit(40);
         return ok;
       }
       if (document.querySelector('[aria-label="Следующий"]')) {
         const ok = clickSelector('[aria-label="Следующий"]');
-        if (ok) {
-          window.setTimeout(kickEmbeddedIframePlay, 260);
-          window.setTimeout(kickEmbeddedIframePlay, 750);
-        }
+        if (ok) scheduleKicks();
         return ok;
       }
-      return runOrQueue((app) => {
-        const ok = app.nextTrack();
-        if (ok) {
-          window.setTimeout(kickEmbeddedIframePlay, 260);
-          window.setTimeout(kickEmbeddedIframePlay, 750);
-        }
-        return ok;
-      });
+      return runOrQueue(runWithApp);
     },
 
-    prevTrack: () => {
+    prevTrack: (expectedTrackId) => {
       ensureAppShellRoute();
       armMediaGuardForTrackSwitch();
-      if (window.__sinkApp) {
-        const ok = window.__sinkApp.prevTrack();
-        if (ok) {
-          window.setTimeout(kickEmbeddedIframePlay, 260);
-          window.setTimeout(kickEmbeddedIframePlay, 750);
+      const scheduleKicks = () => {
+        window.setTimeout(kickEmbeddedIframePlay, 240);
+        window.setTimeout(kickEmbeddedIframePlay, 800);
+        window.setTimeout(kickEmbeddedIframePlay, 1600);
+      };
+      const runWithApp = (app) => {
+        const ok = app.prevTrack();
+        if (expectedTrackId && typeof app.getState === 'function') {
+          window.setTimeout(() => {
+            try {
+              const st = app.getState();
+              if (st && st.player && st.player.currentTrackId !== expectedTrackId) {
+                app.playTrackById(expectedTrackId);
+              }
+            } catch (_) {}
+          }, 30);
         }
+        if (ok) scheduleKicks();
+        return ok;
+      };
+      if (window.__sinkApp) {
+        const ok = runWithApp(window.__sinkApp);
         scheduleEmit(40);
         return ok;
       }
       if (document.querySelector('[aria-label="Предыдущий"]')) {
         const ok = clickSelector('[aria-label="Предыдущий"]');
-        if (ok) {
-          window.setTimeout(kickEmbeddedIframePlay, 260);
-          window.setTimeout(kickEmbeddedIframePlay, 750);
-        }
+        if (ok) scheduleKicks();
         return ok;
       }
-      return runOrQueue((app) => {
-        const ok = app.prevTrack();
-        if (ok) {
-          window.setTimeout(kickEmbeddedIframePlay, 260);
-          window.setTimeout(kickEmbeddedIframePlay, 750);
-        }
-        return ok;
-      });
+      return runOrQueue(runWithApp);
     },
 
     toggleShuffle: () => {

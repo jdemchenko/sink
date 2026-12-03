@@ -173,6 +173,23 @@ final class AppCoordinator: ObservableObject {
             self.routeRemoteCommand(command)
         }
 
+        // When a track ends naturally while locked, acquire a transient UIBackgroundTask right away
+        // so iOS keeps WebContent alive while loadVideoById buffers the next track (preventing
+        // background suspension and mediaremoted handoff back to Yandex Music).
+        nowPlayingBridge.onWebViewTrackEnded = { [weak self] senderWebView in
+            guard let self else { return }
+            let isSinkOrigin = (senderWebView === self.sinkExtension.sinkWebView)
+                || (senderWebView === self.sinkExtension.youtubeAccountWebView)
+            guard isSinkOrigin || self.isAnyMediaActivelyPlaying else { return }
+            if UIApplication.shared.applicationState != .active {
+                self.mediaEngine.extendBackgroundGuardForRemoteAction(durationSeconds: 15.0)
+            }
+            self.nowPlayingBridge.reassertNowPlayingOwnershipForBackground(
+                isAnyMediaPlaying: true,
+                isSinkQueueActive: self.sinkExtension.hasActiveTrack
+            )
+        }
+
         contentBlocker.onAdBlocked = { [weak self] count in
             self?.settings.blockedTrackersCount += count
         }

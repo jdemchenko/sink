@@ -494,6 +494,18 @@
     return '';
   }
 
+  function isElementVisible(el) {
+    if (!el || el.hidden) return false;
+    if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+    try {
+      const style = window.getComputedStyle ? window.getComputedStyle(el) : el.style;
+      if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) {
+        return false;
+      }
+    } catch (_) {}
+    return true;
+  }
+
   function clickFirstVisibleButton(selectors) {
     for (let i = 0; i < selectors.length; i++) {
       let nodes;
@@ -506,6 +518,7 @@
         const el = nodes[j];
         if (!el || el.disabled) continue;
         if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') continue;
+        if (!isElementVisible(el)) continue;
         try {
           el.click();
           return true;
@@ -1120,6 +1133,23 @@
     reportMediaState(el, true);
   }
 
+  function handleElementLoadStart(el, event) {
+    if (!isMediaElement(el) || markEventHandled(event)) return;
+    attachMediaListeners(el);
+    // When YouTube loadVideoById attaches a new source during a track switch, clear the stale
+    // userHitPause flag left by tearing down the outgoing video so the new track is guarded.
+    if (
+      config.enabled &&
+      config.preventWebKitPause &&
+      isInTrackSwitchWindow() &&
+      !isExplicitUserPauseActive()
+    ) {
+      userHitPause.set(el, false);
+      wasPlaying.set(el, true);
+      resumeAttempts.set(el, 0);
+    }
+  }
+
   function handleElementLoadedMedia(el, event) {
     if (!isMediaElement(el) || markEventHandled(event)) return;
     attachMediaListeners(el);
@@ -1138,6 +1168,7 @@
       config.enabled &&
       config.preventWebKitPause &&
       isInTrackSwitchWindow() &&
+      !isExplicitUserPauseActive() &&
       el.paused &&
       !el.ended
     ) {
@@ -1145,6 +1176,9 @@
       wasPlaying.set(el, true);
       resumeAttempts.set(el, 0);
       safeCallOriginalPlay(el);
+      kickYouTubeInternalPlayer();
+      resumeSuspendedAudioContexts();
+      scheduleElementResumeRetries(el);
     }
   }
 
@@ -1253,6 +1287,21 @@
     cancelElementResumeRetries(el);
     wasPlaying.set(el, false);
     lastUnexpectedPauseTs.delete(el);
+    // Notify native host immediately so iOS keeps a transient UIBackgroundTask alive during
+    // natural end-of-track auto-advance while locked (prevents suspension + Yandex Music handoff).
+    const handler =
+      window.webkit &&
+      window.webkit.messageHandlers &&
+      window.webkit.messageHandlers.sinkMediaBridge;
+    if (handler) {
+      try {
+        handler.postMessage({
+          type: 'trackEnded',
+          isMainFrame: window === window.top,
+          url: window.location.href,
+        });
+      } catch (_) {}
+    }
     reportMediaState(el, true);
   }
 
@@ -1269,8 +1318,10 @@
     // Direct listeners catch Shadow DOM media elements too (no MutationObserver needed).
     el.addEventListener('play', (e) => handleElementPlay(el, e), true);
     el.addEventListener('playing', (e) => handleElementPlay(el, e), true);
+    el.addEventListener('loadstart', (e) => handleElementLoadStart(el, e), true);
     el.addEventListener('loadedmetadata', (e) => handleElementLoadedMedia(el, e), true);
     el.addEventListener('canplay', (e) => handleElementLoadedMedia(el, e), true);
+    el.addEventListener('canplaythrough', (e) => handleElementLoadedMedia(el, e), true);
     el.addEventListener('pause', (e) => handleElementPause(el, e), true);
     el.addEventListener('stalled', (e) => handleElementStalled(el, e), true);
     el.addEventListener('ended', (e) => handleElementEnded(el, e), true);
@@ -1286,8 +1337,10 @@
     // with zero MutationObserver CPU overhead on heavy SPAs like YouTube.
     document.addEventListener('play', (e) => handleElementPlay(e.target, e), true);
     document.addEventListener('playing', (e) => handleElementPlay(e.target, e), true);
+    document.addEventListener('loadstart', (e) => handleElementLoadStart(e.target, e), true);
     document.addEventListener('loadedmetadata', (e) => handleElementLoadedMedia(e.target, e), true);
     document.addEventListener('canplay', (e) => handleElementLoadedMedia(e.target, e), true);
+    document.addEventListener('canplaythrough', (e) => handleElementLoadedMedia(e.target, e), true);
     document.addEventListener('pause', (e) => handleElementPause(e.target, e), true);
     document.addEventListener('stalled', (e) => handleElementStalled(e.target, e), true);
     document.addEventListener('ended', (e) => handleElementEnded(e.target, e), true);
@@ -1460,22 +1513,21 @@
       armTrackSwitchPlayback();
       enforceTrackSwitchMediaSession();
       if (window !== window.top && isYouTubeHost()) {
+        // First use YouTube's idempotent internal player API (never toggles a playing video to pause).
+        kickYouTubeInternalPlayer();
         const target = findPrimaryMediaElement();
         if (target && target.paused && !target.ended && target.readyState >= 1) {
           userHitPause.set(target, false);
           wasPlaying.set(target, true);
           resumeAttempts.set(target, 0);
           safeCallOriginalPlay(target);
-        } else if (!target || target.paused) {
-          // On iOS Mobile Safari UA, YouTube embed can sit in CUED/UNSTARTED waiting for
-          // a click on the large play overlay before assigning <video>.src.
+          resumeSuspendedAudioContexts();
+        } else if (!target || (target.paused && target.readyState === 0)) {
+          // Only click the initial large play overlay when genuinely visible & unstarted/cued;
+          // never click `.ytp-play-button`, which toggles pause if playback just started.
           clickFirstVisibleButton([
             '.ytp-large-play-button',
             'button.ytp-large-play-button',
-            '.ytp-cued-thumbnail-overlay-image',
-            '.ytp-play-button[data-title-no-tooltip*="Play" i]',
-            '.ytp-play-button[aria-label*="Play" i]',
-            '.ytp-play-button[aria-label*="Воспроизвести" i]',
           ]);
         }
       }

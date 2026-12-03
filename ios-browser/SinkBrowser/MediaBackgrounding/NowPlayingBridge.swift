@@ -37,6 +37,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
     var onWebViewMediaStateChanged: ((WKWebView, Bool) -> Void)?
     var onWebViewMediaTelemetry: ((WKWebView, ActiveMediaTelemetry) -> Void)?
+    var onWebViewTrackEnded: ((WKWebView) -> Void)?
     var onRemotePlay: (() -> Void)?
     var onRemotePause: (() -> Void)?
     var onRemoteTogglePlayPause: (() -> Void)?
@@ -233,9 +234,9 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         if !center.changePlaybackPositionCommand.isEnabled { center.changePlaybackPositionCommand.isEnabled = true }
     }
 
-    /// Publishes Sink's current track metadata to `MPNowPlayingInfoCenter` and claims native
-    /// `AVAudioSession` + silent PCM anchor ownership while playing, preempting prior apps
-    /// (such as Yandex Music) and keeping Lock Screen Next/Prev anchored to Sink.
+    /// Publishes Sink's current track metadata to `MPNowPlayingInfoCenter` and keeps Lock Screen /
+    /// AirPods Next/Prev commands anchored to Sink (metadata + `MPRemoteCommandCenter` only —
+    /// never touches `AVAudioSession` or spawns a silent player).
     func updateSinkNowPlaying(
         title: String,
         artist: String,
@@ -296,13 +297,14 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         )
         authoritativeState = state
 
+        ensureRemoteControlRegistration()
         ensureTrackSwitchCommandsEnabled()
 
         // Metadata-only: never touches AVAudioSession here, so WebKit's GPU audio pipeline is
         // never re-activated or ducked mid-playback.
         let roundedDur = Int(state.duration.rounded())
         let sig = "\(state.title)|\(state.artist)|\(state.album)|\(state.artworkURL?.absoluteString ?? "")|\(state.isPlaying)|\(roundedDur)|\(state.isSinkOwned)"
-        if force || sig != lastNowPlayingSignature || MPNowPlayingInfoCenter.default().nowPlayingInfo == nil {
+        if force || sig != lastNowPlayingSignature || nowPlayingInfoDrifted(from: state) {
             lastNowPlayingSignature = sig
             writeNowPlayingInfo(from: state)
         }
@@ -312,21 +314,21 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         }
     }
 
-    /// Re-asserts native Now Playing & remote-command ownership across screen lock / background
-    /// transitions so WebKit GPU detach never causes `mediaremoted` to hand Lock Screen controls
-    /// back to Yandex Music.
+    /// Re-asserts native Now Playing metadata & remote-command availability across screen lock /
+    /// background / track-end transitions so WebKit GPU detach never causes `mediaremoted` to hand
+    /// Lock Screen controls back to Yandex Music.
     func reassertNowPlayingOwnershipForBackground(isAnyMediaPlaying: Bool, isSinkQueueActive: Bool) {
         guard isAnyMediaPlaying || isSinkQueueActive || authoritativeState != nil else { return }
 
         ensureRemoteControlRegistration()
         ensureTrackSwitchCommandsEnabled()
 
-        if let state = authoritativeState, state.enabled, MPNowPlayingInfoCenter.default().nowPlayingInfo == nil {
+        if let state = authoritativeState, state.enabled, nowPlayingInfoDrifted(from: state) {
             writeNowPlayingInfo(from: state)
         }
 
         if isAnyMediaPlaying || isSinkQueueActive {
-            scheduleOwnershipReasserts(delaysMs: [400, 1500])
+            scheduleOwnershipReasserts(delaysMs: [350, 1200, 2600])
         }
     }
 
@@ -389,10 +391,30 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
+    /// Detects when WebKit's internal `MediaSessionManageriOS` cleared or overwrote
+    /// `MPNowPlayingInfoCenter` (for example with a raw YouTube title or `playbackRate = 0.0`
+    /// while a track switch is loading) so Sink can restore authoritative metadata without
+    /// touching `AVAudioSession`.
+    private func nowPlayingInfoDrifted(from state: AuthoritativeNowPlayingState) -> Bool {
+        guard let current = MPNowPlayingInfoCenter.default().nowPlayingInfo else {
+            return true
+        }
+        let currentTitle = current[MPMediaItemPropertyTitle] as? String ?? ""
+        if currentTitle != state.title {
+            return true
+        }
+        let expectedRate = state.isPlaying ? 1.0 : 0.0
+        let currentRate = (current[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue ?? -1.0
+        if abs(currentRate - expectedRate) > 0.05 {
+            return true
+        }
+        return false
+    }
+
     private func reassertOwnershipIfNeeded() {
         ensureTrackSwitchCommandsEnabled()
         guard let state = authoritativeState, state.enabled else { return }
-        if MPNowPlayingInfoCenter.default().nowPlayingInfo == nil {
+        if nowPlayingInfoDrifted(from: state) {
             writeNowPlayingInfo(from: state)
         }
     }
@@ -464,6 +486,15 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.onJSRemoteCommand?(command, senderWebView)
+            }
+            return
+        }
+
+        if msgType == "trackEnded" {
+            let senderWebView = message.webView
+            Task { @MainActor [weak self] in
+                guard let self, let senderWebView else { return }
+                self.onWebViewTrackEnded?(senderWebView)
             }
             return
         }

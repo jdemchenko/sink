@@ -363,9 +363,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
     }
 
-    /// Publishes current Sink track metadata & playback state to `MPNowPlayingInfoCenter` and
-    /// claims host-process `AVAudioSession` + silent PCM anchor ownership while playing so iOS
-    /// Lock Screen always stays anchored to Sink (preempting Yandex Music or other prior apps).
+    /// Publishes current Sink track metadata & playback state to `MPNowPlayingInfoCenter` so iOS
+    /// Lock Screen / AirPods stay anchored to Sink (metadata + remote commands only, no silent PCM).
     func syncNativeNowPlaying(force: Bool = false) {
         guard let track = currentTrack else { return }
         nowPlayingBridge.updateSinkNowPlaying(
@@ -464,6 +463,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     func nextTrack() {
         stopYouTubeAccountPlayback()
         let resolved = resolvedPlayableQueue(for: player.currentTrackId)
+        var expectedNextId: String?
         if !resolved.queue.isEmpty {
             let idx = player.currentTrackId.flatMap { resolved.queue.firstIndex(of: $0) }
             let nextId: String?
@@ -477,6 +477,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 nextId = nil
             }
             if let nextId {
+                expectedNextId = nextId
                 if resolved.recovered {
                     player.queue = resolved.queue
                     if player.orderedQueue.count < resolved.queue.count {
@@ -488,18 +489,25 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 player.isPlaying = true
                 player.embedError = nil
                 optimisticExpectedTrackId = nextId
-                optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
+                optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
                 persistCachedPlayerSnapshot(player)
                 syncNativeNowPlaying(force: true)
+                nowPlayingBridge.scheduleOwnershipReasserts(delaysMs: [350, 1200, 2500])
             }
         }
         syncCurrentLibraryIfNeeded()
-        evalSink("window.__sinkExtension && window.__sinkExtension.nextTrack();")
+        if let expectedNextId {
+            let arg = Self.encodeJSArray([expectedNextId])
+            evalSink("window.__sinkExtension && window.__sinkExtension.nextTrack(\(arg)[0]);")
+        } else {
+            evalSink("window.__sinkExtension && window.__sinkExtension.nextTrack();")
+        }
     }
 
     func prevTrack() {
         stopYouTubeAccountPlayback()
         let resolved = resolvedPlayableQueue(for: player.currentTrackId)
+        var expectedPrevId: String?
         if !resolved.queue.isEmpty {
             let idx = player.currentTrackId.flatMap { resolved.queue.firstIndex(of: $0) }
             let prevId: String
@@ -510,6 +518,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             } else {
                 prevId = resolved.queue[0]
             }
+            expectedPrevId = prevId
             if resolved.recovered {
                 player.queue = resolved.queue
                 if player.orderedQueue.count < resolved.queue.count {
@@ -521,12 +530,18 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             player.isPlaying = true
             player.embedError = nil
             optimisticExpectedTrackId = prevId
-            optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
+            optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
             persistCachedPlayerSnapshot(player)
             syncNativeNowPlaying(force: true)
+            nowPlayingBridge.scheduleOwnershipReasserts(delaysMs: [350, 1200, 2500])
         }
         syncCurrentLibraryIfNeeded()
-        evalSink("window.__sinkExtension && window.__sinkExtension.prevTrack();")
+        if let expectedPrevId {
+            let arg = Self.encodeJSArray([expectedPrevId])
+            evalSink("window.__sinkExtension && window.__sinkExtension.prevTrack(\(arg)[0]);")
+        } else {
+            evalSink("window.__sinkExtension && window.__sinkExtension.prevTrack();")
+        }
     }
 
     func toggleShuffle() {

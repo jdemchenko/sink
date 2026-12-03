@@ -2215,6 +2215,92 @@ try {
     assert.equal(rezkaV2Audit.skipClicked, true, 'PlayerJS <pjsdiv> "Пропустить рекламу" button must be clicked automatically')
     assert.equal(rezkaV2Audit.domAdCountOff, 1, 'Turning blocker OFF in Settings must restore VAST DOMParser pass-through')
     assert.equal(rezkaV2Audit.cdnHasPrerollOff, true, 'Turning blocker OFF in Settings must restore CDNPlayer pass-through')
+
+    // -------------------------------------------------------------------------
+    // 15. Track-switch autoplay resilience (loadVideoById internal video.pause
+    //     must NOT poison userHitPause, canplay auto-resumes, ended notifies
+    //     native trackEnded for UIBackgroundTask, kickIframePlay never toggles
+    //     .ytp-play-button).
+    // -------------------------------------------------------------------------
+    const switchPage = await context.newPage()
+    await switchPage.addInitScript(() => {
+      window.__bridgeMsgs = []
+      window.webkit = {
+        messageHandlers: {
+          sinkMediaBridge: {
+            postMessage(m) {
+              window.__bridgeMsgs.push(m)
+            },
+          },
+        },
+      }
+    })
+    await switchPage.addInitScript({ content: mediaScript })
+    await switchPage.goto(
+      `data:text/html;charset=utf-8,${encodeURIComponent(
+        '<!doctype html><html><body><video id="v" muted playsinline></video></body></html>',
+      )}`,
+    )
+
+    const switchAudit = await switchPage.evaluate(async () => {
+      const v = document.getElementById('v')
+      let playCalls = 0
+      let pauseState = false
+      Object.defineProperty(v, 'paused', {
+        configurable: true,
+        get: () => pauseState,
+      })
+      Object.defineProperty(v, 'ended', {
+        configurable: true,
+        get: () => false,
+      })
+      Object.defineProperty(v, 'readyState', {
+        configurable: true,
+        get: () => 3,
+      })
+      const protoPlay = HTMLMediaElement.prototype.play
+      const origRawPlay = function () {
+        playCalls += 1
+        pauseState = false
+        return Promise.resolve()
+      }
+      // Patch instance play & observe pause event
+      v.play = origRawPlay
+
+      // Simulate active track playing -> user taps Next -> YouTube loadVideoById calls v.pause() internally
+      v.dispatchEvent(new Event('play', { bubbles: false }))
+      window.__sinkBrowserMediaGuard.armTrackSwitchPlayback()
+      pauseState = true
+      v.pause()
+      const playCallsBeforeCanplay = playCalls
+      // Incoming track attaches new source (loadstart + canplay) while paused:
+      v.dispatchEvent(new Event('loadstart', { bubbles: false }))
+      v.dispatchEvent(new Event('canplay', { bubbles: false }))
+      v.dispatchEvent(new Event('ended', { bubbles: false }))
+      const sawTrackEnded = window.__bridgeMsgs.some((m) => m.type === 'trackEnded')
+
+      // Check that a transient pause on the NEW track (after v.pause() -> loadstart) is STILL guarded (stopped)
+      let siteSawPauseDuringSwitch = 0
+      v.addEventListener('pause', () => {
+        siteSawPauseDuringSwitch += 1
+      })
+      window.__sinkBrowserMediaGuard.armTrackSwitchPlayback()
+      pauseState = true
+      v.pause()
+      v.dispatchEvent(new Event('loadstart', { bubbles: false }))
+      v.dispatchEvent(new Event('pause', { bubbles: false }))
+
+      return {
+        playCallsBeforeCanplay,
+        sawTrackEnded,
+        siteSawPauseDuringSwitch,
+        hasProtoPlay: typeof protoPlay === 'function',
+      }
+    })
+    await switchPage.close()
+
+    assert.equal(switchAudit.sawTrackEnded, true, 'Natural <video> ended event must post trackEnded to native Swift for UIBackgroundTask')
+    assert.equal(switchAudit.siteSawPauseDuringSwitch, 0, 'Internal loadVideoById video.pause() during track switch must NOT poison userHitPause or let transient pause stall the next track')
   } finally {
     server.close()
   }

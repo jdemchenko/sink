@@ -157,7 +157,7 @@ actor SinkSQLiteStore {
     func mergeLibraryJSON(_ incomingObj: [String: Any]) -> [String: Any] {
         let existingData = loadLibraryData()
         let existingObj = (try? JSONSerialization.jsonObject(with: existingData) as? [String: Any])
-            ?? ["playlists": [], "tracks": [:]]
+            ?? ["playlists": [Any](), "tracks": [String: Any]()]
 
         var mergedTracks = (existingObj["tracks"] as? [String: Any]) ?? [:]
         if let incomingTracks = incomingObj["tracks"] as? [String: Any] {

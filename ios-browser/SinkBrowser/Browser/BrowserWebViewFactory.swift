@@ -8,10 +8,6 @@ final class BrowserWebViewFactory {
     private let nowPlayingBridge: NowPlayingBridge
     private let contentBlocker: ContentBlockerManager
 
-    /// Shared process pool so cookies/auth sessions (e.g. Google / Telegram login on Sink)
-    /// stay consistent between normal browsing tabs and the embedded Sink extension web view.
-    private let sharedProcessPool = WKProcessPool()
-
     /// Mobile Safari suffix appended to WebKit's native User-Agent so YouTube, Google Sign-In,
     /// Spotify, and Yandex Music serve full mobile Safari web apps instead of degraded in-app shells.
     private static let mobileSafariAppName = "Version/18.0 Mobile/15E148 Safari/604.1"
@@ -106,7 +102,6 @@ final class BrowserWebViewFactory {
         includeContentBlocker: Bool
     ) -> WKWebViewConfiguration {
         let config = WKWebViewConfiguration()
-        config.processPool = sharedProcessPool
         config.websiteDataStore = isPrivate ? .nonPersistent() : .default()
         config.applicationNameForUserAgent = Self.mobileSafariAppName
 

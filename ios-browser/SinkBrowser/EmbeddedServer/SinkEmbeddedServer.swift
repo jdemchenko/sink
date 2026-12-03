@@ -188,7 +188,7 @@ final class SinkEmbeddedServer: @unchecked Sendable {
         let extraHeaders: [String: String]
 
         static func json(
-            _ object: Any,
+            _ object: [String: Any],
             status: Int = 200,
             extraHeaders: [String: String] = [:]
         ) -> HTTPResponse {
@@ -474,15 +474,16 @@ final class SinkEmbeddedServer: @unchecked Sendable {
         if path == "/api/library/local" || path == "/api/library/server" {
             if method == "GET" {
                 let libData = await store.loadLibraryData()
-                let libObj = (try? JSONSerialization.jsonObject(with: libData)) ?? ["playlists": [], "tracks": [:]]
+                let libObj = (try? JSONSerialization.jsonObject(with: libData) as? [String: Any])
+                    ?? Self.emptyLibraryObject()
                 return .json(["ok": true, "library": libObj])
             }
             if method == "PUT" {
                 guard let obj = parseJSONObject(req.body) else {
                     return .json(["ok": false, "error": "Некорректный JSON библиотеки"], status: 400)
                 }
-                let playlists = obj["playlists"] ?? []
-                let tracks = obj["tracks"] ?? [:]
+                let playlists: Any = obj["playlists"] ?? [Any]()
+                let tracks: Any = obj["tracks"] ?? [String: Any]()
                 let normalized: [String: Any] = ["playlists": playlists, "tracks": tracks]
                 if let encoded = try? JSONSerialization.data(withJSONObject: normalized) {
                     await store.saveLibraryData(encoded)
@@ -492,7 +493,7 @@ final class SinkEmbeddedServer: @unchecked Sendable {
         }
 
         if method == "POST" && path == "/api/library/merge" {
-            let incoming = parseJSONObject(req.body) ?? ["playlists": [], "tracks": [:]]
+            let incoming = parseJSONObject(req.body) ?? Self.emptyLibraryObject()
             let merged = await store.mergeLibraryJSON(incoming)
             return .json([
                 "ok": true,
@@ -517,7 +518,7 @@ final class SinkEmbeddedServer: @unchecked Sendable {
                 )
                 return .json([
                     "ok": true,
-                    "lyrics": result.lyrics ?? NSNull(),
+                    "lyrics": Self.jsonValue(result.lyrics),
                     "source": result.source,
                 ])
             }
@@ -570,11 +571,7 @@ final class SinkEmbeddedServer: @unchecked Sendable {
             let playlistName = bodyObj["playlistName"] as? String
             do {
                 let job = try await importEngine.startImport(url: rawURL, playlistName: playlistName)
-                struct Envelope: Encodable {
-                    let ok = true
-                    let job: SinkPublicImportJob
-                }
-                return .encodableJSON(Envelope(job: job))
+                return .encodableJSON(ImportJobEnvelope(ok: true, job: job))
             } catch {
                 let msg = (error as? SinkServerError)?.message ?? error.localizedDescription
                 return .json(["ok": false, "error": msg], status: 400)
@@ -587,11 +584,7 @@ final class SinkEmbeddedServer: @unchecked Sendable {
                 let jobId = String(remainder.dropLast("/step".count))
                 do {
                     let job = try await importEngine.stepImport(jobId: jobId)
-                    struct Envelope: Encodable {
-                        let ok = true
-                        let job: SinkPublicImportJob
-                    }
-                    return .encodableJSON(Envelope(job: job))
+                    return .encodableJSON(ImportJobEnvelope(ok: true, job: job))
                 } catch {
                     let msg = (error as? SinkServerError)?.message ?? error.localizedDescription
                     return .json(["ok": false, "error": msg], status: 400)
@@ -599,11 +592,7 @@ final class SinkEmbeddedServer: @unchecked Sendable {
             }
             if method == "GET" && !remainder.contains("/") {
                 if let job = await importEngine.getJob(id: remainder) {
-                    struct Envelope: Encodable {
-                        let ok = true
-                        let job: SinkPublicImportJob
-                    }
-                    return .encodableJSON(Envelope(job: job))
+                    return .encodableJSON(ImportJobEnvelope(ok: true, job: job))
                 }
                 return .json(["ok": false, "error": "Задача не найдена"], status: 404)
             }
@@ -682,7 +671,8 @@ final class SinkEmbeddedServer: @unchecked Sendable {
         }
 
         let libData = await store.loadLibraryData()
-        let libObj = (try? JSONSerialization.jsonObject(with: libData)) ?? ["playlists": [], "tracks": [:]]
+        let libObj = (try? JSONSerialization.jsonObject(with: libData) as? [String: Any])
+            ?? Self.emptyLibraryObject()
         return .json(["ok": true, "user": userObj, "library": libObj])
     }
 
@@ -774,6 +764,22 @@ final class SinkEmbeddedServer: @unchecked Sendable {
         case "woff": return "font/woff"
         default: return "application/octet-stream"
         }
+    }
+
+    private struct ImportJobEnvelope: Encodable {
+        let ok: Bool
+        let job: SinkPublicImportJob
+    }
+
+    private static func jsonValue<T>(_ value: T?) -> Any {
+        if let value {
+            return value
+        }
+        return NSNull()
+    }
+
+    private static func emptyLibraryObject() -> [String: Any] {
+        ["playlists": [Any](), "tracks": [String: Any]()]
     }
 
     private func parseJSONObject(_ data: Data) -> [String: Any]? {

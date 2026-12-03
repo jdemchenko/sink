@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { lookupTrackLyrics } from '../lib/api'
 import { MAX_LYRICS_LENGTH, normalizeLyrics } from '../lib/lyrics'
 import type { Track } from '../lib/types'
 import { CoverThumb } from './CoverThumb'
@@ -27,6 +28,9 @@ export function LyricsSheet({
   const [editing, setEditing] = useState(!savedLyrics)
   const [draft, setDraft] = useState(savedLyrics)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [searching, setSearching] = useState(false)
+  const [lookupStatus, setLookupStatus] = useState<string | null>(null)
+  const autoLookedUpRef = useRef<Set<string>>(new Set())
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // Reset editor state when switching to a different track (or opening/closing).
@@ -35,7 +39,43 @@ export function LyricsSheet({
     setEditing(!savedLyrics)
     setDraft(savedLyrics)
     setConfirmClear(false)
+    setSearching(false)
+    setLookupStatus(null)
   }
+
+  const runLyricsLookup = useCallback(
+    async (target: Track, manual: boolean) => {
+      setSearching(true)
+      setLookupStatus(null)
+      try {
+        const res = await lookupTrackLyrics({
+          trackId: target.id,
+          title: target.title,
+          artist: target.artist,
+          durationSec: target.durationSec,
+        })
+        const normalized = normalizeLyrics(res.lyrics)
+        if (normalized) {
+          onSave(target.id, normalized)
+          setDraft(normalized)
+          setEditing(false)
+          setLookupStatus(res.source === 'cache' ? 'Из локального кэша' : 'Найдено через LRCLIB')
+        } else if (manual) {
+          setLookupStatus('Текст не найден — можно вставить вручную')
+        }
+      } finally {
+        setSearching(false)
+      }
+    },
+    [onSave],
+  )
+
+  useEffect(() => {
+    if (!track || savedLyrics) return
+    if (autoLookedUpRef.current.has(track.id)) return
+    autoLookedUpRef.current.add(track.id)
+    void runLyricsLookup(track, false)
+  }, [track, savedLyrics, runLyricsLookup])
 
   useEffect(() => {
     if (!track) return
@@ -173,7 +213,11 @@ export function LyricsSheet({
                 }}
               />
               <div className="lyrics-sheet__hint">
-                <span>Только обычный текст · сохраняется для этого трека</span>
+                <span>
+                  {searching
+                    ? 'Ищем текст в кэше и LRCLIB…'
+                    : lookupStatus || 'Только обычный текст · сохраняется локально для этого трека'}
+                </span>
                 {draft.length > 15_000 && (
                   <span>
                     {draft.length} / {MAX_LYRICS_LENGTH}
@@ -196,6 +240,14 @@ export function LyricsSheet({
                 disabled={!canSave}
               >
                 Сохранить
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={searching}
+                onClick={() => void runLyricsLookup(activeTrack, true)}
+              >
+                {searching ? 'Ищем…' : 'Найти слова'}
               </button>
               <button type="button" className="btn btn--ghost" onClick={handleCancelEdit}>
                 Отмена

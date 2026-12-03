@@ -7,15 +7,22 @@ struct SinkPlayerTabView: View {
 
     @State private var isScrubbing = false
     @State private var draftPosition: Double = 0
+    @State private var isQueueSheetPresented = false
 
     private var track: SinkTrack? { sink.currentTrack }
-    private var duration: Double { max(1, track?.durationSec ?? 0) }
+    private var knownDuration: Double { max(0, track?.durationSec ?? 0) }
+    private var sliderDuration: Double { max(1, knownDuration, sink.player.positionSec) }
     private var displayedPos: Double { isScrubbing ? draftPosition : sink.player.positionSec }
+    private var canSeek: Bool { track != nil && knownDuration > 0 }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 20) {
+            VStack(spacing: 18) {
                 backgroundStatusBanner
+
+                if let embedError = sink.player.embedError, !embedError.isEmpty {
+                    embedErrorBanner(embedError)
+                }
 
                 artworkHero
 
@@ -37,27 +44,30 @@ struct SinkPlayerTabView: View {
                 VStack(spacing: 4) {
                     Slider(
                         value: Binding(
-                            get: { min(displayedPos, duration) },
+                            get: { min(max(0, displayedPos), sliderDuration) },
                             set: { val in
                                 isScrubbing = true
                                 draftPosition = val
                             }
                         ),
-                        in: 0...duration,
+                        in: 0...sliderDuration,
                         onEditingChanged: { editing in
-                            if !editing {
+                            if editing {
+                                isScrubbing = true
+                                draftPosition = sink.player.positionSec
+                            } else {
                                 isScrubbing = false
                                 sink.seek(to: draftPosition)
                             }
                         }
                     )
                     .tint(SinkTheme.tealBright)
-                    .disabled(track == nil)
+                    .disabled(!canSeek)
 
                     HStack {
                         Text(formatTime(displayedPos))
                         Spacer()
-                        Text(formatTime(track?.durationSec ?? 0))
+                        Text(knownDuration > 0 ? formatTime(knownDuration) : "--:--")
                     }
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -65,13 +75,18 @@ struct SinkPlayerTabView: View {
                 .padding(.horizontal, 24)
 
                 // Transport controls (sticky shuffle, prev, play/pause, next, repeat)
-                HStack(spacing: 26) {
+                HStack(spacing: 22) {
                     Button {
                         sink.toggleShuffle()
                     } label: {
                         Image(systemName: "shuffle")
                             .font(.title3)
                             .foregroundStyle(sink.player.shuffle ? SinkTheme.tealBright : .secondary)
+                            .frame(width: 40, height: 40)
+                            .background(
+                                sink.player.shuffle ? SinkTheme.tealBright.opacity(0.16) : Color.clear,
+                                in: Circle()
+                            )
                     }
                     .accessibilityLabel("Перемешивание")
 
@@ -80,17 +95,13 @@ struct SinkPlayerTabView: View {
                     } label: {
                         Image(systemName: "backward.end.fill")
                             .font(.title2)
+                            .frame(width: 44, height: 44)
                     }
                     .disabled(track == nil)
                     .accessibilityLabel("Предыдущий трек")
 
                     Button {
-                        if track != nil {
-                            sink.togglePlay()
-                        } else if let firstPlaylist = sink.library.playlists.first,
-                                  let firstTrack = sink.library.tracks(for: firstPlaylist).first(where: { $0.isPlayable }) {
-                            sink.playTrack(firstTrack, in: firstPlaylist)
-                        }
+                        sink.togglePlay()
                     } label: {
                         Image(systemName: sink.player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.title.weight(.bold))
@@ -106,6 +117,7 @@ struct SinkPlayerTabView: View {
                     } label: {
                         Image(systemName: "forward.end.fill")
                             .font(.title2)
+                            .frame(width: 44, height: 44)
                     }
                     .disabled(track == nil)
                     .accessibilityLabel("Следующий трек")
@@ -116,6 +128,11 @@ struct SinkPlayerTabView: View {
                         Image(systemName: "repeat")
                             .font(.title3)
                             .foregroundStyle(sink.player.repeatEnabled ? SinkTheme.tealBright : .secondary)
+                            .frame(width: 40, height: 40)
+                            .background(
+                                sink.player.repeatEnabled ? SinkTheme.tealBright.opacity(0.16) : Color.clear,
+                                in: Circle()
+                            )
                     }
                     .accessibilityLabel("Повтор")
                 }
@@ -124,9 +141,13 @@ struct SinkPlayerTabView: View {
                 // Queue & Video Dock controls
                 HStack(spacing: 12) {
                     Button {
-                        sink.selectedTab = .library
+                        if sink.queuedTracks.isEmpty {
+                            sink.selectedTab = .library
+                        } else {
+                            isQueueSheetPresented = true
+                        }
                     } label: {
-                        Label("Очередь · \(sink.player.queue.count)", systemImage: "list.bullet")
+                        Label("Очередь · \(sink.queuedTracks.count)", systemImage: "list.bullet")
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -147,9 +168,141 @@ struct SinkPlayerTabView: View {
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 20)
+
+                if track == nil && sink.library.playlists.isEmpty {
+                    HStack(spacing: 10) {
+                        Button {
+                            sink.selectedTab = .importLink
+                        } label: {
+                            Label("Импортировать", systemImage: "link.badge.plus")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(SinkTheme.teal)
+
+                        Button {
+                            sink.loadDemoPlaylist()
+                        } label: {
+                            Label("Пример", systemImage: "sparkles")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .padding(.horizontal, 20)
+                }
             }
             .padding(.vertical, 16)
         }
+        .onChange(of: sink.player.currentTrackId) { _ in
+            isScrubbing = false
+            draftPosition = 0
+        }
+        .sheet(isPresented: $isQueueSheetPresented) {
+            queueSheetView
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
+    }
+
+    private func embedErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(SinkTheme.warning)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("Повтор") {
+                sink.retryCurrentTrack()
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(SinkTheme.warning.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 20)
+    }
+
+    private var queueSheetView: some View {
+        NavigationStack {
+            List {
+                Section(
+                    sink.player.shuffle
+                        ? "Очередь (перемешана · \(sink.queuedTracks.count))"
+                        : "Очередь (\(sink.queuedTracks.count))"
+                ) {
+                    ForEach(sink.queuedTracks) { item in
+                        let isCurrent = sink.player.currentTrackId == item.id
+                        Button {
+                            sink.playTrackFromQueue(item)
+                            isQueueSheetPresented = false
+                        } label: {
+                            HStack(spacing: 12) {
+                                queueRowArtwork(for: item, isCurrent: isCurrent)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title)
+                                        .font(.subheadline.weight(isCurrent ? .bold : .medium))
+                                        .foregroundStyle(isCurrent ? SinkTheme.teal : .primary)
+                                        .lineLimit(1)
+                                    Text(item.artist)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer()
+
+                                Text(item.formattedDuration)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(!item.isPlayable)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("Очередь")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Готово") {
+                        isQueueSheetPresented = false
+                    }
+                }
+            }
+        }
+    }
+
+    private func queueRowArtwork(for item: SinkTrack, isCurrent: Bool) -> some View {
+        ZStack {
+            if let url = item.effectiveArtworkURL {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        SinkTheme.surfaceElevated
+                    }
+                }
+            } else {
+                SinkTheme.surfaceElevated
+            }
+
+            if isCurrent {
+                Color.black.opacity(0.45)
+                Image(systemName: sink.player.isPlaying ? "waveform" : "play.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .frame(width: 40, height: 40)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var backgroundStatusBanner: some View {
@@ -182,7 +335,7 @@ struct SinkPlayerTabView: View {
 
     private var artworkHero: some View {
         Group {
-            if let urlStr = track?.artworkUrl, let url = URL(string: urlStr) {
+            if let url = track?.effectiveArtworkURL {
                 AsyncImage(url: url) { phase in
                     if let img = phase.image {
                         img.resizable().scaledToFill()

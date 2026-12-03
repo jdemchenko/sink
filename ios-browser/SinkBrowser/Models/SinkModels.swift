@@ -19,8 +19,22 @@ struct SinkTrack: Identifiable, Codable, Hashable {
         return matchStatus != "unmatched"
     }
 
+    var effectiveArtworkURL: URL? {
+        if let raw = artworkUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty,
+           let url = URL(string: raw) {
+            return url
+        }
+        if let yt = youtubeId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !yt.isEmpty {
+            return URL(string: "https://i.ytimg.com/vi/\(yt)/hqdefault.jpg")
+        }
+        return nil
+    }
+
     var formattedDuration: String {
-        let total = max(0, Int(durationSec))
+        let total = Int(durationSec.rounded())
+        guard total > 0 else { return "--:--" }
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
@@ -42,6 +56,25 @@ struct SinkLibraryState: Codable {
     func tracks(for playlist: SinkPlaylist) -> [SinkTrack] {
         playlist.trackIds.compactMap { tracks[$0] }
     }
+
+    func coverArtworkURL(for playlist: SinkPlaylist) -> URL? {
+        tracks(for: playlist).compactMap(\.effectiveArtworkURL).first
+    }
+
+    /// Mirrors Sink web app's `findSharedArtworkUrls`: if 3+ tracks share an identical cover URL
+    /// (typically a playlist-level fallback image), hide it on individual rows so covers stay distinct.
+    func sharedArtworkURLs(for playlist: SinkPlaylist) -> Set<String> {
+        let items = tracks(for: playlist)
+        guard items.count >= 3 else { return [] }
+        var counts: [String: Int] = [:]
+        for item in items {
+            if let raw = item.artworkUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                counts[raw, default: 0] += 1
+            }
+        }
+        let threshold = max(3, Int(Double(items.count) * 0.6))
+        return Set(counts.compactMap { $0.value >= threshold ? $0.key : nil })
+    }
 }
 
 struct SinkPlayerState: Codable {
@@ -53,6 +86,7 @@ struct SinkPlayerState: Codable {
     var shuffle: Bool = false
     var repeatEnabled: Bool = false
     var videoOpen: Bool = false
+    var embedError: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case currentTrackId
@@ -63,6 +97,7 @@ struct SinkPlayerState: Codable {
         case shuffle
         case repeatEnabled = "repeat"
         case videoOpen
+        case embedError
     }
 }
 

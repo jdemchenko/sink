@@ -140,6 +140,7 @@
     previoustrack: null,
     nexttrack: null,
   };
+  let preferredMediaMetadata = null;
 
   function safeSetNativeActionHandler(action, handler) {
     if (!origSetActionHandler || !navigator.mediaSession) return;
@@ -377,6 +378,7 @@
 
   function applyMediaMetadata(meta) {
     if (!meta || !navigator.mediaSession || typeof MediaMetadata === 'undefined') return;
+    preferredMediaMetadata = meta;
     try {
       const artwork = meta.artworkUrl
         ? [{ src: meta.artworkUrl, sizes: '512x512', type: 'image/jpeg' }]
@@ -387,6 +389,22 @@
         album: meta.album || 'Синк',
         artwork,
       });
+      if (typeof meta.isPlaying === 'boolean') {
+        navigator.mediaSession.playbackState = meta.isPlaying ? 'playing' : 'paused';
+      }
+      if (
+        typeof navigator.mediaSession.setPositionState === 'function' &&
+        typeof meta.duration === 'number' &&
+        Number.isFinite(meta.duration) &&
+        meta.duration > 0
+      ) {
+        const pos = Math.max(0, Math.min(meta.duration, Number(meta.position) || 0));
+        navigator.mediaSession.setPositionState({
+          duration: meta.duration,
+          playbackRate: 1.0,
+          position: pos,
+        });
+      }
     } catch (_) {}
   }
 
@@ -444,6 +462,9 @@
     wasPlaying.set(el, true);
     resumeAttempts.set(el, 0);
     enforceTrackSwitchMediaSession();
+    if (preferredMediaMetadata) {
+      applyMediaMetadata(Object.assign({}, preferredMediaMetadata, { isPlaying: true }));
+    }
     try {
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
     } catch (_) {}
@@ -454,6 +475,9 @@
     if (!isMediaElement(el) || markEventHandled(event)) return;
     attachMediaListeners(el);
     enforceTrackSwitchMediaSession();
+    if (preferredMediaMetadata) {
+      applyMediaMetadata(preferredMediaMetadata);
+    }
     // If a track switch was just requested from the Lock Screen while locked,
     // help the newly loaded video start immediately without waiting for screen unlock.
     if (

@@ -8,7 +8,13 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { startImport, stepImport } from './api'
+import {
+  fetchLocalDeviceLibrary,
+  persistTrackLyrics,
+  saveLocalDeviceLibrary,
+  startImport,
+  stepImport,
+} from './api'
 import { normalizeLyrics } from './lyrics'
 import {
   defaultPlayer,
@@ -72,6 +78,7 @@ type AppContextValue = {
   seekTo: (sec: number) => void
   /** YoutubePlayer registers the live IFrame seekTo bridge. */
   registerYtSeek: (fn: ((sec: number) => void) | null) => void
+  updateTrackDuration: (trackId: string, durationSec: number) => void
   reportEmbedError: (message: string) => void
   clearEmbedError: () => void
   lyricsTrackId: string | null
@@ -121,8 +128,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const libraryRef = useRef(library)
   libraryRef.current = library
 
+  const hydratedFromDeviceRef = useRef(false)
+  const localSaveTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      const deviceLib = await fetchLocalDeviceLibrary()
+      if (cancelled) return
+      hydratedFromDeviceRef.current = true
+      if (deviceLib) {
+        const hasDevice = deviceLib.playlists.length > 0 || Object.keys(deviceLib.tracks).length > 0
+        const hasLocal =
+          libraryRef.current.playlists.length > 0 || Object.keys(libraryRef.current.tracks).length > 0
+        if (hasDevice && !hasLocal) {
+          setLibrary(deviceLib)
+        } else if (hasLocal && !hasDevice) {
+          void saveLocalDeviceLibrary(libraryRef.current)
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   useEffect(() => {
     saveLibrary(library)
+    if (!hydratedFromDeviceRef.current) return
+    if (localSaveTimerRef.current) window.clearTimeout(localSaveTimerRef.current)
+    localSaveTimerRef.current = window.setTimeout(() => {
+      void saveLocalDeviceLibrary(library)
+    }, 350)
+    return () => {
+      if (localSaveTimerRef.current) window.clearTimeout(localSaveTimerRef.current)
+    }
   }, [library])
 
   useEffect(() => {
@@ -464,11 +504,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const skipNext = useCallback(() => {
+    let restartCurrent = false
     setPlayer((prev) => {
       if (!prev.queue.length || !prev.currentTrackId) return prev
       const idx = prev.queue.indexOf(prev.currentTrackId)
       const next = prev.queue[idx + 1] ?? (prev.repeat ? prev.queue[0] : null)
       if (!next) return { ...prev, isPlaying: false }
+      if (next === prev.currentTrackId) restartCurrent = true
       return {
         ...prev,
         currentTrackId: next,
@@ -479,13 +521,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
         skipFailures: 0,
       }
     })
+    if (restartCurrent) {
+      queueMicrotask(() => {
+        try {
+          ytSeekRef.current?.(0)
+        } catch {
+          /* ignore */
+        }
+      })
+    }
   }, [])
 
   const skipPrev = useCallback(() => {
+    let restartCurrent = false
     setPlayer((prev) => {
       if (!prev.queue.length || !prev.currentTrackId) return prev
       const idx = prev.queue.indexOf(prev.currentTrackId)
-      const prevId = prev.queue[Math.max(0, idx - 1)]
+      const prevId =
+        idx > 0
+          ? prev.queue[idx - 1]!
+          : prev.repeat && prev.queue.length > 1
+            ? prev.queue[prev.queue.length - 1]!
+            : prev.queue[0]!
+      if (prevId === prev.currentTrackId) restartCurrent = true
       return {
         ...prev,
         currentTrackId: prevId,
@@ -495,6 +553,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         skipFailures: 0,
       }
     })
+    if (restartCurrent) {
+      queueMicrotask(() => {
+        try {
+          ytSeekRef.current?.(0)
+        } catch {
+          /* ignore */
+        }
+      })
+    }
   }, [])
 
   const setPosition = useCallback((sec: number) => {
@@ -513,6 +580,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch {
       /* ignore */
     }
+  }, [])
+
+  const updateTrackDuration = useCallback((trackId: string, durationSec: number) => {
+    const rounded = Math.round(durationSec)
+    if (!Number.isFinite(rounded) || rounded <= 0) return
+    setLibrary((prev) => {
+      const existing = prev.tracks[trackId]
+      if (!existing || existing.durationSec === rounded) return prev
+      return {
+        ...prev,
+        tracks: {
+          ...prev.tracks,
+          [trackId]: { ...existing, durationSec: rounded },
+        },
+      }
+    })
   }, [])
 
   const clearEmbedError = useCallback(() => {
@@ -572,6 +655,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setTrackLyrics = useCallback((trackId: string, rawLyrics: string | null | undefined) => {
     const normalized = normalizeLyrics(rawLyrics)
+    const snapshotTrack = libraryRef.current.tracks[trackId]
+    if (snapshotTrack) {
+      void persistTrackLyrics({
+        trackId,
+        title: snapshotTrack.title,
+        artist: snapshotTrack.artist,
+        lyrics: normalized ?? null,
+      })
+    }
     setLibrary((prev) => {
       const existing = prev.tracks[trackId]
       if (!existing) return prev
@@ -594,6 +686,161 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ? player.currentTrackId
       : lyricsTarget.trackId
     : null
+
+  // Direct bridge for embedded iOS native player panel / mini-player / Lock Screen controls.
+  const playerRef = useRef(player)
+  const bridgeActionsRef = useRef({
+    playTrack,
+    togglePlay,
+    setPlaying,
+    skipNext,
+    skipPrev,
+    seekTo,
+    toggleShuffle,
+    toggleRepeat,
+    toggleVideo,
+    closeVideo,
+    shufflePlaylist,
+    replaceLibrary,
+    loadDemo,
+    clearEmbedError,
+  })
+  useEffect(() => {
+    playerRef.current = player
+    bridgeActionsRef.current = {
+      playTrack,
+      togglePlay,
+      setPlaying,
+      skipNext,
+      skipPrev,
+      seekTo,
+      toggleShuffle,
+      toggleRepeat,
+      toggleVideo,
+      closeVideo,
+      shufflePlaylist,
+      replaceLibrary,
+      loadDemo,
+      clearEmbedError,
+    }
+  }, [
+    player,
+    playTrack,
+    togglePlay,
+    setPlaying,
+    skipNext,
+    skipPrev,
+    seekTo,
+    toggleShuffle,
+    toggleRepeat,
+    toggleVideo,
+    closeVideo,
+    shufflePlaylist,
+    replaceLibrary,
+    loadDemo,
+    clearEmbedError,
+  ])
+
+  useEffect(() => {
+    const w = window as unknown as Record<string, unknown>
+    w.__sinkApp = {
+      getState: () => ({ library: libraryRef.current, player: playerRef.current }),
+      playTrackById: (trackId: string, queueIds?: string[]) => {
+        const track = libraryRef.current.tracks[trackId]
+        if (!track) return false
+        bridgeActionsRef.current.playTrack(track, Array.isArray(queueIds) ? queueIds : undefined)
+        return true
+      },
+      togglePlay: () => {
+        if (!playerRef.current.currentTrackId) {
+          const pl = libraryRef.current.playlists[0]
+          const firstId = pl?.trackIds.find((id) => libraryRef.current.tracks[id]?.youtubeId)
+            ?? Object.values(libraryRef.current.tracks).find((t) => t.youtubeId)?.id
+          const first = firstId ? libraryRef.current.tracks[firstId] : null
+          if (!first) return false
+          bridgeActionsRef.current.playTrack(first, pl?.trackIds ?? [first.id])
+          return true
+        }
+        bridgeActionsRef.current.togglePlay()
+        return true
+      },
+      play: () => {
+        if (!playerRef.current.currentTrackId) {
+          const pl = libraryRef.current.playlists[0]
+          const firstId = pl?.trackIds.find((id) => libraryRef.current.tracks[id]?.youtubeId)
+            ?? Object.values(libraryRef.current.tracks).find((t) => t.youtubeId)?.id
+          const first = firstId ? libraryRef.current.tracks[firstId] : null
+          if (!first) return false
+          bridgeActionsRef.current.playTrack(first, pl?.trackIds ?? [first.id])
+          return true
+        }
+        bridgeActionsRef.current.setPlaying(true)
+        return true
+      },
+      pause: () => {
+        bridgeActionsRef.current.setPlaying(false)
+        return true
+      },
+      nextTrack: () => {
+        bridgeActionsRef.current.skipNext()
+        return true
+      },
+      prevTrack: () => {
+        bridgeActionsRef.current.skipPrev()
+        return true
+      },
+      seekTo: (sec: number) => {
+        bridgeActionsRef.current.seekTo(sec)
+        return true
+      },
+      toggleShuffle: () => {
+        bridgeActionsRef.current.toggleShuffle()
+        return true
+      },
+      toggleRepeat: () => {
+        bridgeActionsRef.current.toggleRepeat()
+        return true
+      },
+      toggleVideo: () => {
+        bridgeActionsRef.current.toggleVideo()
+        return true
+      },
+      closeVideo: () => {
+        bridgeActionsRef.current.closeVideo()
+        return true
+      },
+      shufflePlaylist: (playlistId: string, play = true) => {
+        bridgeActionsRef.current.shufflePlaylist(playlistId, { play })
+        return true
+      },
+      replaceLibrary: (nextLib: LibraryState) => {
+        libraryRef.current = nextLib
+        bridgeActionsRef.current.replaceLibrary(nextLib)
+        return true
+      },
+      loadDemo: () => {
+        bridgeActionsRef.current.loadDemo()
+        return true
+      },
+      clearEmbedError: () => {
+        bridgeActionsRef.current.clearEmbedError()
+        return true
+      },
+    }
+    const ext = w.__sinkExtension as { onAppReady?: () => void } | undefined
+    ext?.onAppReady?.()
+    return () => {
+      delete w.__sinkApp
+    }
+  }, [])
+
+  useEffect(() => {
+    const w = window as unknown as Record<string, unknown>
+    const ext = w.__sinkExtension as
+      | { onAppStateChanged?: (state: { library: LibraryState; player: PlayerState }) => void }
+      | undefined
+    ext?.onAppStateChanged?.({ library, player })
+  }, [library, player])
 
   const value = useMemo(
     () => ({
@@ -624,6 +871,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setPosition,
       seekTo,
       registerYtSeek,
+      updateTrackDuration,
       reportEmbedError,
       clearEmbedError,
       lyricsTrackId,
@@ -659,6 +907,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setPosition,
       seekTo,
       registerYtSeek,
+      updateTrackDuration,
       reportEmbedError,
       clearEmbedError,
       lyricsTrackId,

@@ -35,15 +35,31 @@ struct SettingsView: View {
 
                 // MARK: - Sink Extension
                 Section {
-                    HStack {
-                        Text("Сервер Синка")
-                        Spacer()
-                        TextField("https://sink.apps.grok.bot", text: $settings.sinkBaseURLString)
-                            .multilineTextAlignment(.trailing)
-                            .foregroundStyle(.secondary)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
+                    Toggle("Встроенный локальный сервер Синка", isOn: $settings.useEmbeddedSinkServer)
+                        .tint(SinkTheme.tealBright)
+                        .onChange(of: settings.useEmbeddedSinkServer) { _ in
+                            coordinator.sinkExtension.reloadSinkWebView()
+                        }
+
+                    if settings.useEmbeddedSinkServer {
+                        HStack {
+                            Text("Локальный адрес")
+                            Spacer()
+                            Text("127.0.0.1:\(coordinator.embeddedServer.port)")
+                                .font(.footnote.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        HStack {
+                            Text("Внешний сервер")
+                            Spacer()
+                            TextField("https://your-sink-host", text: $settings.sinkBaseURLString)
+                                .multilineTextAlignment(.trailing)
+                                .foregroundStyle(.secondary)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                        }
                     }
                     Toggle("Кнопка «+ В Синк» в адресной строке", isOn: $settings.detectMusicLinksInOmnibar)
                         .tint(SinkTheme.tealBright)
@@ -52,7 +68,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Встроенное расширение Синк")
                 } footer: {
-                    Text("При открытии ссылки Spotify, Яндекс Музыки или YouTube в любой вкладке браузер предложит импортировать её в Синк в одно касание.")
+                    Text("Веб-приложение, API импорта, поиск текстов (LRCLIB) и SQLite-база работают прямо внутри iOS-приложения без облачного сервера.")
                 }
 
                 // MARK: - Privacy & Security

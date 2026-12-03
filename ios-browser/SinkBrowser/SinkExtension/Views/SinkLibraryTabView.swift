@@ -3,7 +3,12 @@ import SwiftUI
 struct SinkLibraryTabView: View {
     @ObservedObject var sink: SinkExtensionController
     @State private var searchText = ""
-    @State private var selectedPlaylist: SinkPlaylist?
+    @State private var selectedPlaylistId: String?
+
+    private var selectedPlaylist: SinkPlaylist? {
+        guard let id = selectedPlaylistId else { return nil }
+        return sink.library.playlists.first(where: { $0.id == id })
+    }
 
     private var filteredPlaylists: [SinkPlaylist] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -47,11 +52,18 @@ struct SinkLibraryTabView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                        Button("Перейти к импорту") {
-                            sink.selectedTab = .importLink
+                        HStack(spacing: 10) {
+                            Button("Перейти к импорту") {
+                                sink.selectedTab = .importLink
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(SinkTheme.teal)
+
+                            Button("Пример") {
+                                sink.loadDemoPlaylist()
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(SinkTheme.teal)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
@@ -61,15 +73,10 @@ struct SinkLibraryTabView: View {
                     ForEach(filteredPlaylists) { playlist in
                         let tracks = sink.library.tracks(for: playlist)
                         Button {
-                            selectedPlaylist = playlist
+                            selectedPlaylistId = playlist.id
                         } label: {
                             HStack(spacing: 12) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(SinkTheme.brandGradient)
-                                    SinkWaveGlyph(size: 22, color: SinkTheme.tealSoft)
-                                }
-                                .frame(width: 46, height: 46)
+                                playlistCover(url: sink.library.coverArtworkURL(for: playlist))
 
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(playlist.name)
@@ -96,28 +103,28 @@ struct SinkLibraryTabView: View {
 
     private func playlistDetailView(_ playlist: SinkPlaylist) -> some View {
         let tracks = sink.library.tracks(for: playlist)
+        let sharedCovers = sink.library.sharedArtworkURLs(for: playlist)
+
         return VStack(spacing: 0) {
             HStack {
                 Button {
-                    selectedPlaylist = nil
+                    selectedPlaylistId = nil
                 } label: {
                     Label("Медиатека", systemImage: "chevron.left")
                         .font(.subheadline.weight(.semibold))
                 }
                 Spacer()
                 Button {
-                    let playable = tracks.filter(\.isPlayable)
-                    if let pick = playable.randomElement() {
-                        sink.player.shuffle = true
-                        sink.playTrack(pick, in: playlist)
-                        sink.selectedTab = .player
-                    }
+                    guard tracks.contains(where: \.isPlayable) else { return }
+                    sink.shufflePlaylist(playlist)
+                    sink.selectedTab = .player
                 } label: {
                     Label("Перемешать", systemImage: "shuffle")
                         .font(.subheadline.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(SinkTheme.teal)
+                .disabled(!tracks.contains(where: \.isPlayable))
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -126,20 +133,27 @@ struct SinkLibraryTabView: View {
                 Section(playlist.name) {
                     ForEach(tracks) { track in
                         let isCurrent = sink.player.currentTrackId == track.id
+                        let rowCoverURL: URL? = {
+                            if let raw = track.artworkUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !raw.isEmpty,
+                               !sharedCovers.contains(raw),
+                               let url = URL(string: raw) {
+                                return url
+                            }
+                            if let yt = track.youtubeId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !yt.isEmpty {
+                                return URL(string: "https://i.ytimg.com/vi/\(yt)/hqdefault.jpg")
+                            }
+                            return nil
+                        }()
+
                         Button {
                             guard track.isPlayable else { return }
                             sink.playTrack(track, in: playlist)
                             sink.selectedTab = .player
                         } label: {
                             HStack(spacing: 12) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                        .fill(isCurrent ? SinkTheme.tealBright.opacity(0.2) : SinkTheme.surfaceElevated)
-                                    Image(systemName: isCurrent && sink.player.isPlaying ? "waveform" : (track.isPlayable ? "play.fill" : "slash.circle"))
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(isCurrent ? SinkTheme.teal : (track.isPlayable ? .primary : .secondary))
-                                }
-                                .frame(width: 36, height: 36)
+                                trackRowArtwork(url: rowCoverURL, isCurrent: isCurrent, isPlayable: track.isPlayable)
 
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(track.title)
@@ -165,5 +179,58 @@ struct SinkLibraryTabView: View {
             }
             .listStyle(.insetGrouped)
         }
+    }
+
+    private func playlistCover(url: URL?) -> some View {
+        Group {
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        playlistCoverPlaceholder
+                    }
+                }
+            } else {
+                playlistCoverPlaceholder
+            }
+        }
+        .frame(width: 46, height: 46)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var playlistCoverPlaceholder: some View {
+        ZStack {
+            SinkTheme.brandGradient
+            SinkWaveGlyph(size: 22, color: SinkTheme.tealSoft)
+        }
+    }
+
+    private func trackRowArtwork(url: URL?, isCurrent: Bool, isPlayable: Bool) -> some View {
+        ZStack {
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().scaledToFill()
+                    } else {
+                        SinkTheme.surfaceElevated
+                    }
+                }
+            } else {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isCurrent ? SinkTheme.tealBright.opacity(0.2) : SinkTheme.surfaceElevated)
+            }
+
+            if isCurrent || url == nil || !isPlayable {
+                if url != nil {
+                    Color.black.opacity(0.42)
+                }
+                Image(systemName: isCurrent && sink.player.isPlaying ? "waveform" : (isPlayable ? "play.fill" : "slash.circle"))
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(url != nil ? .white : (isCurrent ? SinkTheme.teal : (isPlayable ? .primary : .secondary)))
+            }
+        }
+        .frame(width: 38, height: 38)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }

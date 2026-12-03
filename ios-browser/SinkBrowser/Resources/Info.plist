@@ -41,6 +41,8 @@
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Камера используется только по запросу открытых в браузере сайтов (например, для видеозвонков или сканирования QR-кодов).</string>

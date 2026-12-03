@@ -53,6 +53,9 @@ final class BrowserSettings: ObservableObject {
     }
 
     // MARK: - Sink Extension
+    @Published var useEmbeddedSinkServer: Bool {
+        didSet { defaults.set(useEmbeddedSinkServer, forKey: Keys.useEmbeddedSinkServer) }
+    }
     @Published var sinkBaseURLString: String {
         didSet { defaults.set(sinkBaseURLString, forKey: Keys.sinkBaseURLString) }
     }
@@ -92,11 +95,14 @@ final class BrowserSettings: ObservableObject {
     }
 
     var sinkBaseURL: URL {
+        if useEmbeddedSinkServer {
+            return SinkEmbeddedServer.shared.baseURL
+        }
         let trimmed = sinkBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = URL(string: trimmed), url.scheme?.hasPrefix("http") == true {
             return url
         }
-        return URL(string: "https://sink.apps.grok.bot")!
+        return SinkEmbeddedServer.shared.baseURL
     }
 
     var mediaScriptConfigDictionary: [String: Bool] {
@@ -117,7 +123,8 @@ final class BrowserSettings: ObservableObject {
             Keys.protectPictureInPicture: true,
             Keys.lockScreenNowPlayingEnabled: true,
             Keys.backgroundResumeGuard250ms: true,
-            Keys.sinkBaseURLString: "https://sink.apps.grok.bot",
+            Keys.useEmbeddedSinkServer: true,
+            Keys.sinkBaseURLString: "",
             Keys.detectMusicLinksInOmnibar: true,
             Keys.showFloatingSinkMiniPlayer: true,
             Keys.httpsFirstEnabled: true,
@@ -136,7 +143,18 @@ final class BrowserSettings: ObservableObject {
         protectPictureInPicture = defaults.bool(forKey: Keys.protectPictureInPicture)
         lockScreenNowPlayingEnabled = defaults.bool(forKey: Keys.lockScreenNowPlayingEnabled)
         backgroundResumeGuard250ms = defaults.bool(forKey: Keys.backgroundResumeGuard250ms)
-        sinkBaseURLString = defaults.string(forKey: Keys.sinkBaseURLString) ?? "https://sink.apps.grok.bot"
+
+        let savedURL = defaults.string(forKey: Keys.sinkBaseURLString) ?? ""
+        if savedURL.lowercased().contains("sink.apps.grok.bot") {
+            // Migrate legacy Grok Cloud App URL to built-in local server
+            useEmbeddedSinkServer = true
+            sinkBaseURLString = ""
+            defaults.set(true, forKey: Keys.useEmbeddedSinkServer)
+            defaults.set("", forKey: Keys.sinkBaseURLString)
+        } else {
+            useEmbeddedSinkServer = defaults.bool(forKey: Keys.useEmbeddedSinkServer)
+            sinkBaseURLString = savedURL
+        }
         detectMusicLinksInOmnibar = defaults.bool(forKey: Keys.detectMusicLinksInOmnibar)
         showFloatingSinkMiniPlayer = defaults.bool(forKey: Keys.showFloatingSinkMiniPlayer)
         httpsFirstEnabled = defaults.bool(forKey: Keys.httpsFirstEnabled)
@@ -156,6 +174,7 @@ final class BrowserSettings: ObservableObject {
         static let protectPictureInPicture = "settings.protectPictureInPicture"
         static let lockScreenNowPlayingEnabled = "settings.lockScreenNowPlayingEnabled"
         static let backgroundResumeGuard250ms = "settings.backgroundResumeGuard250ms"
+        static let useEmbeddedSinkServer = "settings.useEmbeddedSinkServer"
         static let sinkBaseURLString = "settings.sinkBaseURLString"
         static let detectMusicLinksInOmnibar = "settings.detectMusicLinksInOmnibar"
         static let showFloatingSinkMiniPlayer = "settings.showFloatingSinkMiniPlayer"

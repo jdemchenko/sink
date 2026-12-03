@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
@@ -387,7 +388,256 @@ try {
   assert.equal(sinkBridgeRes.isPlaying, true)
   assert.equal(sinkBridgeRes.pos, 42)
 
-  console.log('OK: All Chromium engine tests passed (MediaBackgroundingScript, MediaSession Prev/Next, Cross-frame forwarding, FindInPageScript, SinkBridgeScript).')
+  // 9. End-to-end test against the REAL bundled Sink SPA (`SinkWebApp/`) + SinkBridgeScript + MediaBackgroundingScript
+  const webAppRoot = path.join(root, 'SinkBrowser/EmbeddedServer/SinkWebApp')
+  assert.ok(fs.existsSync(path.join(webAppRoot, 'index.html')), 'Bundled SinkWebApp/index.html must exist')
+
+  const mimeMap = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.json': 'application/json; charset=utf-8',
+  }
+  const server = http.createServer((req, res) => {
+    const reqPath = (req.url || '/').split('?')[0]
+    if (reqPath === '/api/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, mode: 'embedded-ios' }))
+      return
+    }
+    if (reqPath === '/api/auth/config') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, configured: false, botUsername: null, message: null }))
+      return
+    }
+    if (reqPath === '/api/auth/me') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, user: null }))
+      return
+    }
+    if (reqPath === '/api/library/local') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, library: { playlists: [], tracks: {} } }))
+      return
+    }
+    if (reqPath.startsWith('/api/lyrics')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ ok: true, lyrics: null, source: 'none' }))
+      return
+    }
+
+    const rel = reqPath.replace(/^\/+/, '')
+    let filePath = rel ? path.join(webAppRoot, rel) : path.join(webAppRoot, 'index.html')
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      filePath = path.join(webAppRoot, 'index.html')
+    }
+    const ext = path.extname(filePath)
+    res.writeHead(200, { 'Content-Type': mimeMap[ext] || 'application/octet-stream' })
+    fs.createReadStream(filePath).pipe(res)
+  })
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const port = server.address().port
+
+  try {
+    const spaPage = await context.newPage()
+    await spaPage.addInitScript(() => {
+      window.__nativeSpaMsgs = []
+      window.__nativeActionHandlers = {}
+      if (navigator.mediaSession) {
+        const proto = Object.getPrototypeOf(navigator.mediaSession)
+        const orig = proto.setActionHandler
+        proto.setActionHandler = function (action, handler) {
+          window.__nativeActionHandlers[action] = handler
+          try {
+            return orig.call(this, action, handler)
+          } catch (_) {}
+        }
+      }
+      window.webkit = {
+        messageHandlers: {
+          sinkExtensionBridge: {
+            postMessage(m) {
+              window.__nativeSpaMsgs.push(m)
+            },
+          },
+          sinkMediaBridge: {
+            postMessage() {},
+          },
+        },
+      }
+    })
+    await spaPage.addInitScript({ content: mediaScript })
+    await spaPage.addInitScript({ content: sinkBridgeScript })
+
+    // Block external YouTube script network fetch so the test runs 100% offline/hermetically
+    await spaPage.route('https://www.youtube.com/**', (route) => route.abort())
+    await spaPage.route('https://i.ytimg.com/**', (route) => route.abort())
+
+    // Load "/" — SinkBridgeScript must auto-redirect to /app/library so AppShell mounts
+    await spaPage.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'networkidle' })
+    await spaPage.waitForFunction(() => Boolean(window.__sinkApp), { timeout: 5000 })
+
+    const spaAudit = await spaPage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
+      const initialPath = window.location.pathname
+      const sawAppReady = window.__nativeSpaMsgs.some((m) => m.type === 'sinkAppReady')
+
+      // Sync a 3-track playlist into the SPA (t1 has Spotify cover, t2 has NO artworkUrl -> must fall back to YT thumb)
+      const testLib = {
+        playlists: [
+          {
+            id: 'pl-test',
+            name: 'Тест Плейлист',
+            trackIds: ['t1', 't2', 't3'],
+            createdAt: new Date().toISOString(),
+            platform: 'spotify',
+          },
+        ],
+        tracks: {
+          t1: {
+            id: 't1',
+            title: 'Track One',
+            artist: 'Artist A',
+            durationSec: 200,
+            youtubeId: 'yt111111111',
+            matchStatus: 'matched',
+            artworkUrl: 'https://i.scdn.co/image/cover1',
+          },
+          t2: {
+            id: 't2',
+            title: 'Track Two',
+            artist: 'Artist B',
+            durationSec: 180,
+            youtubeId: 'yt222222222',
+            matchStatus: 'matched',
+          },
+          t3: {
+            id: 't3',
+            title: 'Track Three',
+            artist: 'Artist C',
+            durationSec: 240,
+            youtubeId: 'yt333333333',
+            matchStatus: 'matched',
+            artworkUrl: 'https://i.scdn.co/image/cover3',
+          },
+        },
+      }
+
+      window.__sinkExtension.syncLibraryJSON(JSON.stringify(testLib))
+      window.__sinkExtension.playTrackById('t1', ['t1', 't2', 't3'])
+      await wait(120)
+      const afterPlay1 = window.__sinkApp.getState().player
+      const meta1 = navigator.mediaSession?.metadata
+        ? { title: navigator.mediaSession.metadata.title, art: navigator.mediaSession.metadata.artwork?.[0]?.src || '' }
+        : null
+
+      // Seek to 75s
+      window.__sinkExtension.seekTo(75)
+      await wait(80)
+      const afterSeek = window.__sinkApp.getState().player.positionSec
+
+      // Pause & resume
+      window.__sinkExtension.pause()
+      await wait(80)
+      const afterPause = window.__sinkApp.getState().player.isPlaying
+      window.__sinkExtension.play()
+      await wait(80)
+      const afterResume = window.__sinkApp.getState().player.isPlaying
+
+      // Next track -> t2 (must fall back to YouTube thumbnail for Lock Screen artwork!)
+      window.__sinkExtension.nextTrack()
+      await wait(120)
+      const afterNext = window.__sinkApp.getState().player.currentTrackId
+      const meta2 = navigator.mediaSession?.metadata
+        ? { title: navigator.mediaSession.metadata.title, art: navigator.mediaSession.metadata.artwork?.[0]?.src || '' }
+        : null
+
+      // Lock Screen nexttrack action -> t3
+      window.__nativeActionHandlers.nexttrack({ action: 'nexttrack' })
+      await wait(120)
+      const afterLockScreenNext = window.__sinkApp.getState().player.currentTrackId
+
+      // Previous track -> t2 -> t1
+      window.__sinkExtension.prevTrack()
+      await wait(80)
+      window.__sinkExtension.prevTrack()
+      await wait(80)
+      const afterPrevToStart = window.__sinkApp.getState().player.currentTrackId
+
+      // Enable repeat + prev at index 0 -> wraps to t3
+      window.__sinkExtension.toggleRepeat()
+      await wait(80)
+      const repeatOn = window.__sinkApp.getState().player.repeat
+      window.__sinkExtension.prevTrack()
+      await wait(80)
+      const afterRepeatWrap = window.__sinkApp.getState().player.currentTrackId
+
+      // Shuffle playlist -> sticky shuffle enabled + orderedQueue preserved
+      window.__sinkExtension.shufflePlaylist('pl-test', true)
+      await wait(120)
+      const afterShufflePl = window.__sinkApp.getState().player
+
+      // Native bridge received latest state snapshot
+      const lastNativeState = [...window.__nativeSpaMsgs].reverse().find((m) => m.type === 'sinkState')
+
+      return {
+        initialPath,
+        sawAppReady,
+        afterPlay1Id: afterPlay1.currentTrackId,
+        afterPlay1Playing: afterPlay1.isPlaying,
+        afterPlay1QueueLen: afterPlay1.queue.length,
+        meta1,
+        afterSeek,
+        afterPause,
+        afterResume,
+        afterNext,
+        meta2,
+        afterLockScreenNext,
+        afterPrevToStart,
+        repeatOn,
+        afterRepeatWrap,
+        shuffleOn: afterShufflePl.shuffle,
+        shuffleQueueLen: afterShufflePl.queue.length,
+        orderedQueueLen: afterShufflePl.orderedQueue.length,
+        lastNativeTrackId: lastNativeState?.player?.currentTrackId,
+        lastNativeShuffle: lastNativeState?.player?.shuffle,
+      }
+    })
+
+    assert.equal(spaAudit.initialPath, '/app/library', 'Root "/" MUST auto-redirect to /app/library')
+    assert.equal(spaAudit.sawAppReady, true, 'SPA MUST emit sinkAppReady to native bridge')
+    assert.equal(spaAudit.afterPlay1Id, 't1')
+    assert.equal(spaAudit.afterPlay1Playing, true)
+    assert.equal(spaAudit.afterPlay1QueueLen, 3)
+    assert.equal(spaAudit.meta1?.title, 'Track One')
+    assert.equal(spaAudit.meta1?.art, 'https://i.scdn.co/image/cover1')
+    assert.equal(spaAudit.afterSeek, 75, 'seekTo MUST update SPA playback position directly')
+    assert.equal(spaAudit.afterPause, false)
+    assert.equal(spaAudit.afterResume, true)
+    assert.equal(spaAudit.afterNext, 't2')
+    assert.equal(spaAudit.meta2?.title, 'Track Two')
+    assert.equal(
+      spaAudit.meta2?.art,
+      'https://i.ytimg.com/vi/yt222222222/hqdefault.jpg',
+      'Track without artworkUrl MUST fall back to YouTube hqdefault thumbnail on Lock Screen',
+    )
+    assert.equal(spaAudit.afterLockScreenNext, 't3', 'Lock Screen Next MUST advance real Sink SPA queue')
+    assert.equal(spaAudit.afterPrevToStart, 't1')
+    assert.equal(spaAudit.repeatOn, true)
+    assert.equal(spaAudit.afterRepeatWrap, 't3')
+    assert.equal(spaAudit.shuffleOn, true, 'shufflePlaylist MUST turn on sticky shuffle in SPA')
+    assert.equal(spaAudit.shuffleQueueLen, 3)
+    assert.equal(spaAudit.orderedQueueLen, 3)
+    assert.ok(spaAudit.lastNativeTrackId, 'Native bridge must receive synced trackId')
+    assert.equal(spaAudit.lastNativeShuffle, true, 'Native bridge must receive synced shuffle flag')
+  } finally {
+    server.close()
+  }
+
+  console.log('OK: All Chromium engine tests passed (MediaBackgroundingScript, MediaSession Prev/Next, Cross-frame forwarding, FindInPageScript, SinkBridgeScript, Real Bundled Sink SPA E2E).')
 } finally {
   await browser.close()
 }

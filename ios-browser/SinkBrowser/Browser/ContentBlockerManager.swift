@@ -5,7 +5,7 @@ import WebKit
 /// to block common analytics trackers and ad-tech scripts without breaking YouTube or Sink playback.
 @MainActor
 final class ContentBlockerManager {
-    private static let ruleListID = "bot.grok.sink.browser.trackers.v2"
+    private static let ruleListID = "bot.grok.sink.browser.trackers.v3"
     private(set) var compiledRuleList: WKContentRuleList?
 
     func prepareRuleListIfNeeded() async -> WKContentRuleList? {
@@ -38,7 +38,7 @@ final class ContentBlockerManager {
         "trigger": {
           "url-filter": ".*(doubleclick\\\\.net|googlesyndication\\\\.com|adservice\\\\.google\\\\.|taboola\\\\.com|outbrain\\\\.com).*",
           "load-type": ["third-party"],
-          "unless-domain": ["*youtube.com", "*youtu.be", "*youtube-nocookie.com", "*sink.apps.grok.bot"]
+          "unless-domain": ["*youtube.com", "*youtu.be", "*youtube-nocookie.com", "*127.0.0.1", "*localhost"]
         },
         "action": {
           "type": "block"

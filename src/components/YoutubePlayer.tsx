@@ -35,8 +35,16 @@ function loadYoutubeApi(): Promise<void> {
  * Never appends recommendations to the queue.
  */
 export function YoutubePlayer() {
-  const { library, player, setPlaying, setPosition, registerYtSeek, reportEmbedError, skipNext } =
-    useApp()
+  const {
+    library,
+    player,
+    setPlaying,
+    setPosition,
+    registerYtSeek,
+    updateTrackDuration,
+    reportEmbedError,
+    skipNext,
+  } = useApp()
   const hostRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<any>(null)
   const videoIdRef = useRef<string | null>(null)
@@ -48,7 +56,10 @@ export function YoutubePlayer() {
   const skipNextRef = useRef(skipNext)
   const setPlayingRef = useRef(setPlaying)
   const reportEmbedErrorRef = useRef(reportEmbedError)
+  const updateTrackDurationRef = useRef(updateTrackDuration)
   const track = player.currentTrackId ? library.tracks[player.currentTrackId] : null
+  const trackIdRef = useRef<string | null>(track?.id ?? null)
+  const trackDurationRef = useRef<number>(track?.durationSec ?? 0)
   const youtubeId = track?.youtubeId
   // Only hard-block unmatched (no video). Prior embed_unavailable is device-local —
   // retry the embed so a friend's bot-check doesn't kill playback forever.
@@ -58,6 +69,9 @@ export function YoutubePlayer() {
   skipNextRef.current = skipNext
   setPlayingRef.current = setPlaying
   reportEmbedErrorRef.current = reportEmbedError
+  updateTrackDurationRef.current = updateTrackDuration
+  trackIdRef.current = track?.id ?? null
+  trackDurationRef.current = track?.durationSec ?? 0
 
   // Bridge PlayerChrome scrubber → IFrame API seekTo (allowSeekAhead=true).
   useEffect(() => {
@@ -131,6 +145,14 @@ export function YoutubePlayer() {
                 sawPlayingRef.current = true
                 resumeAttemptsRef.current = 0
                 clearBotWallTimer()
+                try {
+                  const dur = Number(playerRef.current?.getDuration?.()) || 0
+                  if (dur > 0 && trackIdRef.current && trackDurationRef.current <= 0) {
+                    updateTrackDurationRef.current(trackIdRef.current, dur)
+                  }
+                } catch {
+                  /* ignore */
+                }
                 setPlayingRef.current(true)
                 return
               }
@@ -162,6 +184,8 @@ export function YoutubePlayer() {
 
               if (e.data === ended) {
                 clearBotWallTimer()
+                const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+                guard?.armTrackSwitchPlayback?.()
                 skipNextRef.current()
               }
             },
@@ -243,6 +267,10 @@ export function YoutubePlayer() {
       if (!p?.getCurrentTime) return
       try {
         setPosition(Number(p.getCurrentTime()) || 0)
+        const dur = Number(p.getDuration?.()) || 0
+        if (dur > 0 && trackIdRef.current && trackDurationRef.current <= 0) {
+          updateTrackDurationRef.current(trackIdRef.current, dur)
+        }
       } catch {
         /* ignore */
       }

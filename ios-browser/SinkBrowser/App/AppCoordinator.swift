@@ -15,6 +15,7 @@ struct JSAlertRequest: Identifiable {
 @MainActor
 final class AppCoordinator: ObservableObject {
     let settings: BrowserSettings
+    let embeddedServer: SinkEmbeddedServer
     let mediaEngine: MediaBackgroundingEngine
     let nowPlayingBridge: NowPlayingBridge
     let contentBlocker: ContentBlockerManager
@@ -48,6 +49,11 @@ final class AppCoordinator: ObservableObject {
     private var toastDismissTask: Task<Void, Never>?
 
     init() {
+        // Start embedded on-device loopback server FIRST (http://127.0.0.1:17821) so Sink SPA + API
+        // run completely locally without any external cloud backend dependency.
+        let embeddedServer = SinkEmbeddedServer.shared
+        embeddedServer.ensureRunning()
+
         // Configure AVAudioSession category ONCE at launch without calling setActive(true),
         // letting WebKit's GPU process own playback activation & Lock Screen Now Playing cleanly.
         AudioSessionManager.shared.configureForWebKitPlaybackOnce()
@@ -69,6 +75,7 @@ final class AppCoordinator: ObservableObject {
         )
 
         self.settings = settings
+        self.embeddedServer = embeddedServer
         self.mediaEngine = mediaEngine
         self.nowPlayingBridge = nowPlayingBridge
         self.contentBlocker = contentBlocker
@@ -132,6 +139,8 @@ final class AppCoordinator: ObservableObject {
             tabManager.currentTab.captureSnapshot()
             mediaEngine.handleDidEnterBackground(settings: settings, webViews: allWebViewsIncludingSink)
         case .active:
+            // Re-ensure local loopback HTTP listener is alive after iOS background suspension.
+            embeddedServer.ensureRunning()
             // Never call AVAudioSession.setActive(true) on unlock — that steals audio focus from WebKit GPU.
             // Instead guard against any spurious WebKit pause during the lock -> unlock transition.
             mediaEngine.handleDidBecomeActive(settings: settings, webViews: allWebViewsIncludingSink)

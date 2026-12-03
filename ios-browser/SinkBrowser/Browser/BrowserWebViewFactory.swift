@@ -45,7 +45,7 @@ final class BrowserWebViewFactory {
         sinkMessageHandler: WKScriptMessageHandler,
         sinkBridgeScriptSource: String
     ) -> WKWebView {
-        // Sink's own embedded WebView runs sink.apps.grok.bot + YouTube IFrame without tracker rules
+        // Sink's own embedded WebView runs local embedded Sink SPA + YouTube IFrame without tracker rules
         // interfering with YouTube embed initialization or Telegram login widgets.
         let config = makeBaseConfiguration(isPrivate: false, settings: settings, includeContentBlocker: false)
         let controller = config.userContentController

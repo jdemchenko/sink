@@ -23,6 +23,10 @@ targets:
       - path: SinkBrowser
         excludes:
           - Resources/Info.plist
+          - EmbeddedServer/SinkWebApp
+      - path: SinkBrowser/EmbeddedServer/SinkWebApp
+        type: folder
+        buildPhase: resources
     info:
       path: SinkBrowser/Resources/Info.plist
     settings:

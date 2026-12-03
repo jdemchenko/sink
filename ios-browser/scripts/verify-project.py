@@ -20,6 +20,9 @@ with open(INFO_PLIST, "rb") as f:
 bg_modes = info.get("UIBackgroundModes", [])
 if "audio" not in bg_modes:
     errors.append("Info.plist missing UIBackgroundModes: audio")
+ats = info.get("NSAppTransportSecurity", {})
+if not ats.get("NSAllowsLocalNetworking"):
+    errors.append("Info.plist missing NSAppTransportSecurity.NSAllowsLocalNetworking = true")
 for key in [
     "CFBundleDisplayName",
     "NSCameraUsageDescription",
@@ -57,10 +60,18 @@ for rel in sorted(referenced_paths):
     if not os.path.exists(full):
         errors.append(f"project.pbxproj references missing file: {rel}")
 
+# Ensure embedded SinkWebApp folder reference + index.html exist
+sink_web_app_rel = "SinkBrowser/EmbeddedServer/SinkWebApp"
+if sink_web_app_rel not in referenced_paths:
+    errors.append(f"project.pbxproj missing folder reference: {sink_web_app_rel}")
+sink_web_index = os.path.join(ROOT, sink_web_app_rel, "index.html")
+if not os.path.exists(sink_web_index):
+    errors.append(f"Bundled Sink SPA missing index.html: {sink_web_index}")
+
 # Ensure every Swift and JS file in SinkBrowser/ & SinkBrowserTests/ is referenced
 for top in ("SinkBrowser", "SinkBrowserTests"):
     for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, top)):
-        if dirpath.endswith(".xcassets"):
+        if dirpath.endswith(".xcassets") or dirpath.endswith("SinkWebApp"):
             dirnames[:] = []
             continue
         for fn in filenames:
@@ -96,6 +107,25 @@ def strip_swift_strings_and_comments(code: str) -> str:
                 else:
                     i += 1
             continue
+        # Raw string literal (#"..."#, ##"..."##, etc.)
+        if ch == "#":
+            j = i
+            while j < n and code[j] == "#":
+                j += 1
+            hashes = j - i
+            if j < n and code[j] == '"':
+                if code[j : j + 3] == '"""':
+                    end_delim = '"""' + ("#" * hashes)
+                    i = j + 3
+                else:
+                    end_delim = '"' + ("#" * hashes)
+                    i = j + 1
+                pos = code.find(end_delim, i)
+                if pos != -1:
+                    i = pos + len(end_delim)
+                else:
+                    i = n
+                continue
         # Multiline string literal
         if code[i : i + 3] == '"""':
             i += 3

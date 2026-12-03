@@ -5,73 +5,93 @@ struct SinkMiniPlayerBar: View {
     let backgroundAudioEnabled: Bool
     let onTapExpand: () -> Void
 
+    private func progressFraction(for track: SinkTrack) -> Double {
+        guard track.durationSec > 0 else { return 0 }
+        return min(1, max(0, sink.player.positionSec / track.durationSec))
+    }
+
     var body: some View {
         if let track = sink.currentTrack {
-            HStack(spacing: 12) {
-                Button(action: onTapExpand) {
-                    HStack(spacing: 10) {
-                        artworkThumb(urlString: track.artworkUrl)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Button(action: onTapExpand) {
+                        HStack(spacing: 10) {
+                            artworkThumb(url: track.effectiveArtworkURL)
 
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 5) {
-                                Text(track.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 5) {
+                                    Text(track.title)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
 
-                                if backgroundAudioEnabled && sink.player.isPlaying {
-                                    Image(systemName: "waveform")
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(SinkTheme.tealSoft)
+                                    if backgroundAudioEnabled && sink.player.isPlaying {
+                                        Image(systemName: "waveform")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(SinkTheme.tealSoft)
+                                    }
                                 }
+
+                                Text(track.artist)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.72))
+                                    .lineLimit(1)
                             }
-
-                            Text(track.artist)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.72))
-                                .lineLimit(1)
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
+                        .contentShape(Rectangle())
                     }
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 4) {
+                        Button {
+                            sink.prevTrack()
+                        } label: {
+                            Image(systemName: "backward.end.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(width: 32, height: 34)
+                        }
+                        .accessibilityLabel("Предыдущий трек")
+
+                        Button {
+                            sink.togglePlay()
+                        } label: {
+                            Image(systemName: sink.player.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 36, height: 36)
+                                .background(SinkTheme.tealBright.opacity(0.28), in: Circle())
+                        }
+                        .accessibilityLabel(sink.player.isPlaying ? "Пауза" : "Играть")
+
+                        Button {
+                            sink.nextTrack()
+                        } label: {
+                            Image(systemName: "forward.end.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(width: 32, height: 34)
+                        }
+                        .accessibilityLabel("Следующий трек")
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
 
-                HStack(spacing: 4) {
-                    Button {
-                        sink.prevTrack()
-                    } label: {
-                        Image(systemName: "backward.end.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 32, height: 34)
+                // Thin progress bar along bottom edge
+                GeometryReader { geo in
+                    let pct = progressFraction(for: track)
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.white.opacity(0.10))
+                        Rectangle()
+                            .fill(SinkTheme.tealBright)
+                            .frame(width: geo.size.width * pct)
                     }
-                    .accessibilityLabel("Предыдущий трек")
-
-                    Button {
-                        sink.togglePlay()
-                    } label: {
-                        Image(systemName: sink.player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(SinkTheme.tealBright.opacity(0.28), in: Circle())
-                    }
-                    .accessibilityLabel(sink.player.isPlaying ? "Пауза" : "Играть")
-
-                    Button {
-                        sink.nextTrack()
-                    } label: {
-                        Image(systemName: "forward.end.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 32, height: 34)
-                    }
-                    .accessibilityLabel("Следующий трек")
                 }
+                .frame(height: 2.5)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(SinkTheme.ink)
@@ -88,8 +108,8 @@ struct SinkMiniPlayerBar: View {
     }
 
     @ViewBuilder
-    private func artworkThumb(urlString: String?) -> some View {
-        if let urlString, let url = URL(string: urlString) {
+    private func artworkThumb(url: URL?) -> some View {
+        if let url {
             AsyncImage(url: url) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()

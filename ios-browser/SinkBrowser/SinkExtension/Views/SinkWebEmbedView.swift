@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 import WebKit
 
-/// Renders the persistent embedded `sink.apps.grok.bot` WKWebView directly inside the extension drawer
-/// (full SPA: Telegram Login via SinkMusicTgBot, Lyrics / «Слова», Queue, YouTube dock).
+/// Renders the persistent embedded local Sink WKWebView directly inside the extension drawer
+/// (full SPA: Lyrics / «Слова», Queue, YouTube dock, optional Telegram Login).
 struct SinkWebEmbedView: UIViewRepresentable {
     @ObservedObject var sink: SinkExtensionController
 

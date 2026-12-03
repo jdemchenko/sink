@@ -61,3 +61,81 @@ export async function validateImportUrl(url: string): Promise<{ ok: true } | { o
   }
   return { ok: true }
 }
+
+export async function lookupTrackLyrics(params: {
+  trackId: string
+  title: string
+  artist: string
+  durationSec?: number
+}): Promise<{ lyrics: string | null; source?: string }> {
+  try {
+    const qs = new URLSearchParams({
+      trackId: params.trackId,
+      title: params.title,
+      artist: params.artist,
+      ...(params.durationSec ? { duration: String(Math.round(params.durationSec)) } : {}),
+    })
+    const res = await fetch(`/api/lyrics?${qs.toString()}`)
+    if (!res.ok) return { lyrics: null }
+    const data = (await res.json()) as { ok?: boolean; lyrics?: string | null; source?: string }
+    if (data.ok === false) return { lyrics: null }
+    return {
+      lyrics: typeof data.lyrics === 'string' && data.lyrics.trim() ? data.lyrics : null,
+      source: data.source,
+    }
+  } catch {
+    return { lyrics: null }
+  }
+}
+
+export async function persistTrackLyrics(params: {
+  trackId: string
+  title: string
+  artist: string
+  lyrics: string | null
+}): Promise<void> {
+  try {
+    if (params.lyrics) {
+      await fetch('/api/lyrics', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(params),
+      })
+    } else {
+      const qs = new URLSearchParams({
+        trackId: params.trackId,
+        title: params.title,
+        artist: params.artist,
+      })
+      await fetch(`/api/lyrics?${qs.toString()}`, { method: 'DELETE' })
+    }
+  } catch {
+    /* best-effort local cache */
+  }
+}
+
+export async function fetchLocalDeviceLibrary(): Promise<import('./types').LibraryState | null> {
+  try {
+    const res = await fetch('/api/library/local')
+    if (!res.ok) return null
+    const data = (await res.json()) as { ok?: boolean; library?: import('./types').LibraryState }
+    if (data.ok && data.library && Array.isArray(data.library.playlists) && typeof data.library.tracks === 'object') {
+      return data.library
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+export async function saveLocalDeviceLibrary(library: import('./types').LibraryState): Promise<void> {
+  try {
+    await fetch('/api/library/local', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(library),
+    })
+  } catch {
+    /* best-effort on-device SQLite backup */
+  }
+}

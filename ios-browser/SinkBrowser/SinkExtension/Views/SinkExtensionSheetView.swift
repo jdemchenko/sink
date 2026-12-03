@@ -43,9 +43,14 @@ struct SinkExtensionSheetView: View {
                         )
                     case .webApp:
                         SinkWebEmbedView(sink: sink)
+                            .onAppear { sink.isWebEmbedVisible = true }
+                            .onDisappear { sink.isWebEmbedVisible = false }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .onDisappear {
+                sink.isWebEmbedVisible = false
             }
             .background(SinkTheme.surfaceGrouped)
             .navigationBarTitleDisplayMode(.inline)

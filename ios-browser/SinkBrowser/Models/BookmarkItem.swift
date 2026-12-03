@@ -32,7 +32,7 @@ struct BookmarkItem: Identifiable, Codable, Hashable {
     static let defaultQuickDial: [BookmarkItem] = [
         BookmarkItem(
             title: "Синк",
-            urlString: "https://sink.apps.grok.bot",
+            urlString: "http://127.0.0.1:17821",
             iconSystemName: "waveform",
             accentHex: "#14B8A6",
             isPinnedQuickDial: true

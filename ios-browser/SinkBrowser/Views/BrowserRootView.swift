@@ -274,6 +274,8 @@ private struct SinkBackgroundHostView: UIViewRepresentable {
     }
 
     private func attach(to host: UIView) {
+        // Never steal `sinkWebView` away while the user is actively viewing the "Веб-Синк" tab.
+        guard !sink.isWebEmbedVisible else { return }
         guard let wv = sink.sinkWebView, wv.superview !== host else { return }
         wv.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(wv)

@@ -63,9 +63,17 @@ final class BookmarksStore: ObservableObject {
 
     private func load() {
         if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([BookmarkItem].self, from: data),
+           var decoded = try? JSONDecoder().decode([BookmarkItem].self, from: data),
            !decoded.isEmpty {
+            var migrated = false
+            for idx in decoded.indices {
+                if decoded[idx].urlString.lowercased().contains("sink.apps.grok.bot") {
+                    decoded[idx].urlString = SinkEmbeddedServer.shared.baseURL.absoluteString
+                    migrated = true
+                }
+            }
             bookmarks = decoded
+            if migrated { save() }
         } else {
             bookmarks = BookmarkItem.defaultQuickDial
             save()

@@ -91,7 +91,11 @@ struct StartPageView: View {
                     LazyVGrid(columns: columns, spacing: 16) {
                         ForEach(bookmarks.quickDialItems) { item in
                             Button {
-                                if let url = item.url {
+                                if item.title == "Синк" ||
+                                    item.urlString.lowercased().contains("127.0.0.1") ||
+                                    item.urlString.lowercased().contains("sink.apps.grok.bot") {
+                                    coordinator.tabManager.load(url: settings.sinkBaseURL)
+                                } else if let url = item.url {
                                     coordinator.tabManager.load(url: url)
                                 }
                             } label: {

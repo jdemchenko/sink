@@ -1,6 +1,6 @@
 // SinkBridgeScript.js
-// Injected into the embedded Sink web app (sink.apps.grok.bot) so native browser chrome,
-// mini-player, extension panels, and WebKit Lock Screen metadata stay in two-way sync.
+// Injected into the embedded Sink web app (local loopback server or custom host) so native
+// browser chrome, mini-player, extension panels, and WebKit Lock Screen metadata stay in two-way sync.
 (() => {
   'use strict';
 
@@ -11,6 +11,9 @@
   const PLAYER_KEY = 'sink.player.v1';
   let lastSnapshotJson = '';
   let lastMetadataKey = '';
+  let latestAppState = null;
+  let pendingActions = [];
+  let emitTimer = null;
 
   function postToNative(payload) {
     const handler =
@@ -30,6 +33,17 @@
     } catch (_) {
       return null;
     }
+  }
+
+  function effectiveArtworkUrl(track) {
+    if (!track) return '';
+    if (track.artworkUrl && typeof track.artworkUrl === 'string' && track.artworkUrl.trim()) {
+      return track.artworkUrl.trim();
+    }
+    if (track.youtubeId && typeof track.youtubeId === 'string' && track.youtubeId.trim()) {
+      return `https://i.ytimg.com/vi/${track.youtubeId.trim()}/hqdefault.jpg`;
+    }
+    return '';
   }
 
   function inferDomPlayingState() {
@@ -52,7 +66,43 @@
     };
   }
 
+  function readLiveAppState() {
+    if (window.__sinkApp && typeof window.__sinkApp.getState === 'function') {
+      try {
+        const s = window.__sinkApp.getState();
+        if (s && s.library && s.player) {
+          latestAppState = s;
+          return s;
+        }
+      } catch (_) {}
+    }
+    return latestAppState;
+  }
+
   function readSnapshot() {
+    const appState = readLiveAppState();
+    if (appState && appState.library && appState.player) {
+      const p = appState.player;
+      return {
+        type: 'sinkState',
+        appReady: Boolean(window.__sinkApp),
+        url: window.location.href,
+        library: appState.library,
+        player: {
+          currentTrackId: p.currentTrackId || null,
+          queue: Array.isArray(p.queue) ? p.queue : [],
+          orderedQueue: Array.isArray(p.orderedQueue) ? p.orderedQueue : [],
+          isPlaying: Boolean(p.isPlaying),
+          positionSec: Number.isFinite(Number(p.positionSec)) ? Number(p.positionSec) : 0,
+          shuffle: Boolean(p.shuffle),
+          repeat: Boolean(p.repeat),
+          videoOpen: Boolean(p.videoOpen),
+          embedError: p.embedError || null,
+        },
+      };
+    }
+
+    // Fallback when talking to an external server without window.__sinkApp
     const library = safeParseStorage(LIBRARY_KEY) || { playlists: [], tracks: {} };
     const storedPlayer = safeParseStorage(PLAYER_KEY) || {};
     const domPlaying = inferDomPlayingState();
@@ -68,13 +118,15 @@
       orderedQueue: Array.isArray(storedPlayer.orderedQueue) ? storedPlayer.orderedQueue : [],
       isPlaying: domPlaying !== null ? domPlaying : Boolean(storedPlayer.isPlaying),
       positionSec: domScrub ? domScrub.positionSec : Number(storedPlayer.positionSec || 0),
-      shuffle: shuffleBtn ? shuffleBtn.getAttribute('aria-pressed') === 'true' : false,
+      shuffle: shuffleBtn ? shuffleBtn.getAttribute('aria-pressed') === 'true' : Boolean(storedPlayer.shuffle),
       repeat: repeatBtn ? repeatBtn.getAttribute('aria-pressed') === 'true' : Boolean(storedPlayer.repeat),
       videoOpen: videoBtn ? videoBtn.classList.contains('is-active') : false,
+      embedError: null,
     };
 
     return {
       type: 'sinkState',
+      appReady: false,
       url: window.location.href,
       library,
       player,
@@ -87,13 +139,22 @@
     const track = trackId && snap.library && snap.library.tracks ? snap.library.tracks[trackId] : null;
     if (!track) return;
 
+    const duration = Number(track.durationSec) || 0;
+    const position = Number(snap.player.positionSec) || 0;
+    const isPlaying = Boolean(snap.player.isPlaying);
     const meta = {
       title: track.title || 'Синк',
       artist: track.artist || '',
       album: 'Синк',
-      artworkUrl: track.artworkUrl || '',
+      artworkUrl: effectiveArtworkUrl(track),
+      duration,
+      position,
+      isPlaying,
     };
-    const key = `${trackId}|${meta.title}|${meta.artist}|${meta.artworkUrl}`;
+
+    // Update metadata immediately on track/play/artwork/duration change, and throttle position updates to every 5s.
+    const bucket = Math.floor(position / 5);
+    const key = `${trackId}|${meta.title}|${meta.artist}|${meta.artworkUrl}|${duration}|${isPlaying}|${bucket}`;
     if (key === lastMetadataKey) return;
     lastMetadataKey = key;
     window.__sinkBrowserMediaGuard.updateMediaMetadata(meta);
@@ -108,12 +169,64 @@
     postToNative(snap);
   }
 
+  function scheduleEmit(delayMs) {
+    if (emitTimer) window.clearTimeout(emitTimer);
+    emitTimer = window.setTimeout(() => {
+      emitTimer = null;
+      emitSnapshot(false);
+    }, delayMs);
+  }
+
+  // Ensure the Sink SPA is always on an /app/* route so AppShell + YoutubePlayer are mounted.
+  function ensureAppShellRoute() {
+    const path = window.location.pathname || '/';
+    if (path === '/' || path === '/index.html') {
+      try {
+        window.history.replaceState({}, '', '/app/library');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      } catch (_) {}
+    }
+  }
+
+  function armMediaGuardForTrackSwitch() {
+    if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.armTrackSwitchPlayback) {
+      window.__sinkBrowserMediaGuard.armTrackSwitchPlayback();
+    }
+  }
+
+  function runOrQueue(fn) {
+    if (window.__sinkApp) {
+      try {
+        const res = fn(window.__sinkApp);
+        scheduleEmit(40);
+        return res !== false;
+      } catch (_) {
+        return false;
+      }
+    }
+    pendingActions.push(fn);
+    ensureAppShellRoute();
+    return true;
+  }
+
+  function flushPendingActions() {
+    if (!window.__sinkApp || !pendingActions.length) return;
+    const queued = pendingActions.slice();
+    pendingActions = [];
+    for (let i = 0; i < queued.length; i++) {
+      try {
+        queued[i](window.__sinkApp);
+      } catch (_) {}
+    }
+    window.setTimeout(() => emitSnapshot(true), 60);
+  }
+
   // Intercept localStorage.setItem to push library/player updates instantly
   const origSetItem = Storage.prototype.setItem;
   Storage.prototype.setItem = function sinkWrappedSetItem(key, value) {
     const res = origSetItem.apply(this, arguments);
     if (key === LIBRARY_KEY || key === PLAYER_KEY) {
-      window.setTimeout(() => emitSnapshot(false), 30);
+      scheduleEmit(30);
     }
     return res;
   };
@@ -135,9 +248,46 @@
   }
 
   window.__sinkExtension = {
+    onAppReady: () => {
+      ensureAppShellRoute();
+      postToNative({ type: 'sinkAppReady', url: window.location.href });
+      flushPendingActions();
+      emitSnapshot(true);
+    },
+
+    onAppStateChanged: (state) => {
+      if (state && state.library && state.player) {
+        latestAppState = state;
+      }
+      scheduleEmit(30);
+    },
+
     syncNow: () => emitSnapshot(true),
 
+    playTrackById: (trackId, queueIds) => {
+      if (!trackId) return false;
+      ensureAppShellRoute();
+      armMediaGuardForTrackSwitch();
+      return runOrQueue((app) => {
+        const ok = app.playTrackById(trackId, Array.isArray(queueIds) ? queueIds : undefined);
+        return ok;
+      });
+    },
+
+    shufflePlaylist: (playlistId, play = true) => {
+      if (!playlistId) return false;
+      ensureAppShellRoute();
+      if (play) armMediaGuardForTrackSwitch();
+      return runOrQueue((app) => app.shufflePlaylist(playlistId, play));
+    },
+
     togglePlay: () => {
+      ensureAppShellRoute();
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.togglePlay();
+        scheduleEmit(40);
+        return ok;
+      }
       const ok = clickSelector('.btn--play');
       if (!ok && window.__sinkBrowserMediaGuard) {
         window.__sinkBrowserMediaGuard.userTogglePlay();
@@ -146,6 +296,12 @@
     },
 
     play: () => {
+      ensureAppShellRoute();
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.play();
+        scheduleEmit(40);
+        return ok;
+      }
       const playing = inferDomPlayingState();
       if (playing === false) {
         const clicked = clickSelector('.btn--play');
@@ -158,6 +314,11 @@
     },
 
     pause: () => {
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.pause();
+        scheduleEmit(40);
+        return ok;
+      }
       const playing = inferDomPlayingState();
       if (playing === true) {
         const clicked = clickSelector('.btn--play');
@@ -170,27 +331,70 @@
     },
 
     nextTrack: () => {
-      if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.armTrackSwitchPlayback) {
-        window.__sinkBrowserMediaGuard.armTrackSwitchPlayback();
+      armMediaGuardForTrackSwitch();
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.nextTrack();
+        scheduleEmit(40);
+        return ok;
       }
       return clickSelector('[aria-label="Следующий"]');
     },
 
     prevTrack: () => {
-      if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.armTrackSwitchPlayback) {
-        window.__sinkBrowserMediaGuard.armTrackSwitchPlayback();
+      armMediaGuardForTrackSwitch();
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.prevTrack();
+        scheduleEmit(40);
+        return ok;
       }
       return clickSelector('[aria-label="Предыдущий"]');
     },
 
-    toggleShuffle: () => clickSelector('[aria-label*="перемешивание"]'),
-    toggleRepeat: () => clickSelector('[aria-label="Повтор"]'),
-    toggleVideoDock: () => clickSelector('[aria-label*="видео"]'),
+    toggleShuffle: () => {
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.toggleShuffle();
+        scheduleEmit(40);
+        return ok;
+      }
+      return clickSelector('[aria-label*="перемешивание"]');
+    },
+
+    toggleRepeat: () => {
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.toggleRepeat();
+        scheduleEmit(40);
+        return ok;
+      }
+      return clickSelector('[aria-label="Повтор"]');
+    },
+
+    toggleVideoDock: () => {
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.toggleVideo();
+        scheduleEmit(40);
+        return ok;
+      }
+      return clickSelector('[aria-label*="видео"]');
+    },
+
+    clearEmbedError: () => {
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.clearEmbedError();
+        scheduleEmit(40);
+        return ok;
+      }
+      return false;
+    },
 
     seekTo: (seconds) => {
+      const val = Math.max(0, Number(seconds) || 0);
+      if (window.__sinkApp) {
+        const ok = window.__sinkApp.seekTo(val);
+        scheduleEmit(40);
+        return ok;
+      }
       const input = document.querySelector('.player-chrome__scrub-input');
       if (!input || input.disabled) return false;
-      const val = Math.max(0, Number(seconds) || 0);
       input.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
       setInputValue(input, String(val));
       input.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
@@ -199,19 +403,12 @@
     },
 
     loadDemoLibrary: () => {
-      const buttons = Array.from(document.querySelectorAll('button'));
-      const demoBtn = buttons.find((b) =>
-        (b.textContent || '').toLowerCase().includes('демо')
-      );
-      if (demoBtn) {
-        demoBtn.click();
-        window.setTimeout(() => emitSnapshot(true), 200);
-        return true;
-      }
-      return false;
+      ensureAppShellRoute();
+      return runOrQueue((app) => app.loadDemo());
     },
 
     openRoute: (routePath) => {
+      if (!routePath) return;
       if (window.location.pathname !== routePath) {
         window.history.pushState({}, '', routePath);
         window.dispatchEvent(new PopStateEvent('popstate'));
@@ -221,8 +418,8 @@
 
     triggerImportUrl: (url) => {
       if (!url) return false;
-      if (window.location.pathname !== '/import') {
-        window.history.pushState({}, '', '/import');
+      if (window.location.pathname !== '/app/import') {
+        window.history.pushState({}, '', '/app/import');
         window.dispatchEvent(new PopStateEvent('popstate'));
       }
       window.setTimeout(() => {
@@ -239,13 +436,35 @@
       }, 220);
       return true;
     },
+
+    syncLibraryJSON: (jsonString) => {
+      if (!jsonString) return false;
+      try {
+        const parsed = JSON.parse(jsonString);
+        window.localStorage.setItem(LIBRARY_KEY, jsonString);
+        if (window.__sinkApp && typeof window.__sinkApp.replaceLibrary === 'function') {
+          window.__sinkApp.replaceLibrary(parsed);
+        } else {
+          pendingActions.push((app) => app.replaceLibrary(parsed));
+          window.dispatchEvent(new StorageEvent('storage', { key: LIBRARY_KEY, newValue: jsonString }));
+        }
+        emitSnapshot(true);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    },
   };
 
   // Periodic lightweight sync for playback timer updates
   window.setInterval(() => emitSnapshot(false), 1000);
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => emitSnapshot(true), { once: true });
+    document.addEventListener('DOMContentLoaded', () => {
+      ensureAppShellRoute();
+      emitSnapshot(true);
+    }, { once: true });
   } else {
+    ensureAppShellRoute();
     emitSnapshot(true);
   }
 })();

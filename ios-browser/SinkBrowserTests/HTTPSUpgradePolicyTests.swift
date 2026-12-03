@@ -26,4 +26,11 @@ final class HTTPSUpgradePolicyTests: XCTestCase {
         let search = policy.resolveInput("синтезаторная музыка", searchEngine: .yandex, httpsFirstEnabled: true)
         XCTAssertEqual(search?.host, "ya.ru")
     }
+
+    func testBlocksLegacyGrokRemoteHostsForLocalMigration() {
+        XCTAssertTrue(BrowserSettings.isBlockedLegacyRemoteHost("https://sink.apps.grok.bot"))
+        XCTAssertTrue(BrowserSettings.isBlockedLegacyRemoteHost("https://foo.apps.grok.bot/app/library"))
+        XCTAssertFalse(BrowserSettings.isBlockedLegacyRemoteHost("http://127.0.0.1:17821"))
+        XCTAssertFalse(BrowserSettings.isBlockedLegacyRemoteHost("https://my-sink.example.com"))
+    }
 }

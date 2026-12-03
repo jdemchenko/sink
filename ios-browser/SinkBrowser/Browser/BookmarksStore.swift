@@ -67,7 +67,7 @@ final class BookmarksStore: ObservableObject {
            !decoded.isEmpty {
             var migrated = false
             for idx in decoded.indices {
-                if decoded[idx].urlString.lowercased().contains("sink.apps.grok.bot") {
+                if BrowserSettings.isBlockedLegacyRemoteHost(decoded[idx].urlString) {
                     decoded[idx].urlString = SinkEmbeddedServer.shared.baseURL.absoluteString
                     migrated = true
                 }

@@ -45,6 +45,14 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     private var sinkWebViewDelegate: SinkWebViewDelegate?
     private var isWebViewPageReady: Bool = false
     private var pendingJSCommands: [String] = []
+    /// Dedicated URLSession with system proxies disabled so loopback (`127.0.0.1`) requests
+    /// are never intercepted by a device HTTP/PAC proxy and rejected with 403 Forbidden.
+    private let directLocalSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 30
+        return URLSession(configuration: config)
+    }()
 
     var currentTrack: SinkTrack? {
         guard let id = player.currentTrackId else { return nil }
@@ -282,15 +290,49 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         }
         _ = ensureSinkWebViewLoaded()
 
+        var useLocalEngine = settings.useEmbeddedSinkServer || Self.isLoopbackURL(settings.sinkBaseURL)
+
         do {
-            var job = try await startImportAPI(url: trimmed, playlistName: customPlaylistName)
+            var job: SinkImportJob
+            if useLocalEngine {
+                let publicJob = try await SinkImportEngine.shared.startImport(
+                    url: trimmed,
+                    playlistName: customPlaylistName
+                )
+                job = SinkImportJob(from: publicJob)
+            } else {
+                do {
+                    job = try await startImportAPI(url: trimmed, playlistName: customPlaylistName)
+                } catch let nsErr as NSError where nsErr.code == 403 {
+                    // External host returned 403 (e.g. geo-block on legacy cloud server):
+                    // transparently switch to the built-in local engine so guest use never 403s.
+                    settings.useEmbeddedSinkServer = true
+                    if BrowserSettings.isBlockedLegacyRemoteHost(settings.sinkBaseURLString) {
+                        settings.sinkBaseURLString = ""
+                    }
+                    SinkEmbeddedServer.shared.ensureRunning()
+                    reloadSinkWebView()
+                    useLocalEngine = true
+                    let publicJob = try await SinkImportEngine.shared.startImport(
+                        url: trimmed,
+                        playlistName: customPlaylistName
+                    )
+                    job = SinkImportJob(from: publicJob)
+                }
+            }
+
             activeImportJob = job
             mergeImportJobIntoLocalLibrary(job)
             await persistLibraryToEmbeddedStoreAndSPA()
 
             while job.status == "queued" || job.status == "running" {
                 try await Task.sleep(nanoseconds: 150_000_000)
-                job = try await stepImportAPI(jobId: job.id)
+                if useLocalEngine {
+                    let stepped = try await SinkImportEngine.shared.stepImport(jobId: job.id)
+                    job = SinkImportJob(from: stepped)
+                } else {
+                    job = try await stepImportAPI(jobId: job.id)
+                }
                 activeImportJob = job
                 mergeImportJobIntoLocalLibrary(job)
                 await persistLibraryToEmbeddedStoreAndSPA()
@@ -304,6 +346,11 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         }
 
         isImporting = false
+    }
+
+    private static func isLoopbackURL(_ url: URL) -> Bool {
+        let host = (url.host ?? "").lowercased()
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 
     private func persistLibraryToEmbeddedStoreAndSPA() async {
@@ -329,7 +376,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             "playlistName": playlistName,
         ])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let session = Self.isLoopbackURL(endpoint) ? directLocalSession : URLSession.shared
+        let (data, response) = try await session.data(for: request)
         return try decodeImportResponse(data: data, response: response)
     }
 
@@ -337,7 +385,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         let endpoint = settings.sinkBaseURL.appendingPathComponent("api/import/jobs/\(jobId)/step")
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let session = Self.isLoopbackURL(endpoint) ? directLocalSession : URLSession.shared
+        let (data, response) = try await session.data(for: request)
         return try decodeImportResponse(data: data, response: response)
     }
 
@@ -347,15 +396,21 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             let job: SinkImportJob?
             let error: String?
         }
-        let decoded = try JSONDecoder().decode(Envelope.self, from: data)
-        if let job = decoded.job, decoded.ok != false {
-            return job
-        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if let decoded = try? JSONDecoder().decode(Envelope.self, from: data) {
+            if let job = decoded.job, decoded.ok != false {
+                return job
+            }
+            throw NSError(
+                domain: "SinkImport",
+                code: status,
+                userInfo: [NSLocalizedDescriptionKey: decoded.error ?? "Сервер Синка вернул ошибку (\(status))"]
+            )
+        }
         throw NSError(
             domain: "SinkImport",
             code: status,
-            userInfo: [NSLocalizedDescriptionKey: decoded.error ?? "Сервер Синка вернул ошибку (\(status))"]
+            userInfo: [NSLocalizedDescriptionKey: "Сервер Синка вернул неожиданный ответ (\(status))"]
         )
     }
 

@@ -94,12 +94,22 @@ final class BrowserSettings: ObservableObject {
         didSet { defaults.set(httpsUpgradesCount, forKey: Keys.httpsUpgradesCount) }
     }
 
+    nonisolated static func isBlockedLegacyRemoteHost(_ raw: String) -> Bool {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return lower.contains("sink.apps.grok.bot")
+            || lower.contains("apps.grok.bot")
+            || lower.contains(".grok.bot")
+    }
+
     var sinkBaseURL: URL {
         if useEmbeddedSinkServer {
             return SinkEmbeddedServer.shared.baseURL
         }
         let trimmed = sinkBaseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let url = URL(string: trimmed), url.scheme?.hasPrefix("http") == true {
+        if !Self.isBlockedLegacyRemoteHost(trimmed),
+           let url = URL(string: trimmed),
+           url.scheme?.hasPrefix("http") == true {
             return url
         }
         return SinkEmbeddedServer.shared.baseURL
@@ -145,15 +155,21 @@ final class BrowserSettings: ObservableObject {
         backgroundResumeGuard250ms = defaults.bool(forKey: Keys.backgroundResumeGuard250ms)
 
         let savedURL = defaults.string(forKey: Keys.sinkBaseURLString) ?? ""
-        if savedURL.lowercased().contains("sink.apps.grok.bot") {
-            // Migrate legacy Grok Cloud App URL to built-in local server
+        let trimmedSavedURL = savedURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.isBlockedLegacyRemoteHost(trimmedSavedURL) {
+            // Migrate legacy geo-blocked Grok Cloud App URL to built-in local server
             useEmbeddedSinkServer = true
             sinkBaseURLString = ""
             defaults.set(true, forKey: Keys.useEmbeddedSinkServer)
             defaults.set("", forKey: Keys.sinkBaseURLString)
+        } else if !defaults.bool(forKey: Keys.useEmbeddedSinkServer) && trimmedSavedURL.isEmpty {
+            // Never allow an empty external URL to bypass the embedded local server
+            useEmbeddedSinkServer = true
+            sinkBaseURLString = ""
+            defaults.set(true, forKey: Keys.useEmbeddedSinkServer)
         } else {
             useEmbeddedSinkServer = defaults.bool(forKey: Keys.useEmbeddedSinkServer)
-            sinkBaseURLString = savedURL
+            sinkBaseURLString = trimmedSavedURL
         }
         detectMusicLinksInOmnibar = defaults.bool(forKey: Keys.detectMusicLinksInOmnibar)
         showFloatingSinkMiniPlayer = defaults.bool(forKey: Keys.showFloatingSinkMiniPlayer)

@@ -40,15 +40,32 @@ final class SinkEmbeddedServer: @unchecked Sendable {
         self.webAppRootURL = webAppRootURL ?? Self.resolveWebAppRootURL()
     }
 
+    var isRunning: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let listener, case .ready = listener.state {
+            return true
+        }
+        return false
+    }
+
     /// Starts the local loopback server synchronously enough to bind its port before WebViews load.
     /// Safe to call repeatedly (e.g. on launch and when returning to foreground after iOS suspension).
     func ensureRunning() {
         stateLock.lock()
-        if let listener, case .ready = listener.state {
-            stateLock.unlock()
-            return
-        }
-        if isStarting {
+        if let listener {
+            if case .ready = listener.state {
+                stateLock.unlock()
+                return
+            }
+            if isStarting {
+                stateLock.unlock()
+                return
+            }
+            // Listener is stale (.waiting / .failed / .cancelled after iOS suspension): tear down and restart.
+            self.listener = nil
+            listener.cancel()
+        } else if isStarting {
             stateLock.unlock()
             return
         }
@@ -321,7 +338,13 @@ final class SinkEmbeddedServer: @unchecked Sendable {
             }
         }
 
-        let comps = URLComponents(string: "http://127.0.0.1\(rawTarget)")
+        let comps: URLComponents?
+        if rawTarget.lowercased().hasPrefix("http://") || rawTarget.lowercased().hasPrefix("https://") {
+            comps = URLComponents(string: rawTarget)
+        } else {
+            let normalizedTarget = rawTarget.hasPrefix("/") ? rawTarget : "/\(rawTarget)"
+            comps = URLComponents(string: "http://127.0.0.1\(normalizedTarget)")
+        }
         let path = comps?.path ?? "/"
         var queryItems: [String: String] = [:]
         for item in comps?.queryItems ?? [] {
@@ -376,7 +399,19 @@ final class SinkEmbeddedServer: @unchecked Sendable {
         }
 
         if req.path.hasPrefix("/api/") {
-            return await routeAPI(req)
+            let apiResponse = await routeAPI(req)
+            var headers = apiResponse.extraHeaders
+            headers["Access-Control-Allow-Origin"] = req.headers["origin"] ?? "*"
+            headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+            headers["Access-Control-Allow-Headers"] = "Content-Type"
+            headers["Cache-Control"] = "no-store"
+            return HTTPResponse(
+                status: apiResponse.status,
+                statusText: apiResponse.statusText,
+                contentType: apiResponse.contentType,
+                body: apiResponse.body,
+                extraHeaders: headers
+            )
         }
 
         return serveStaticAsset(path: req.path)

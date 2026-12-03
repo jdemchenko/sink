@@ -59,6 +59,40 @@ struct SinkPublicImportJob: Encodable, Sendable {
     }
 }
 
+extension SinkImportJob {
+    init(from publicJob: SinkPublicImportJob) {
+        self.init(
+            id: publicJob.id,
+            status: publicJob.status,
+            platform: publicJob.platform.rawValue,
+            sourceUrl: publicJob.sourceUrl,
+            playlistName: publicJob.playlistName,
+            message: publicJob.message,
+            total: publicJob.total,
+            processed: publicJob.processed,
+            matched: publicJob.matched,
+            unmatched: publicJob.unmatched,
+            playlistId: publicJob.playlistId,
+            error: publicJob.error,
+            tracks: publicJob.tracks.map { t in
+                SinkImportJobTrack(
+                    id: t.id,
+                    title: t.title,
+                    artist: t.artist,
+                    durationSec: Double(t.durationSec),
+                    artworkUrl: t.artworkUrl,
+                    sourceUrl: t.sourceUrl,
+                    platform: t.platform.rawValue,
+                    youtubeVideoId: t.youtubeVideoId,
+                    youtubeTitle: t.youtubeTitle,
+                    matchStatus: t.matchStatus,
+                    matchNote: t.matchNote
+                )
+            }
+        )
+    }
+}
+
 /// Progressive import engine running natively on-device, persisted to local SQLite.
 actor SinkImportEngine {
     static let shared = SinkImportEngine()

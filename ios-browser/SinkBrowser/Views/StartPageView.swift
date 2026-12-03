@@ -93,7 +93,7 @@ struct StartPageView: View {
                             Button {
                                 if item.title == "Синк" ||
                                     item.urlString.lowercased().contains("127.0.0.1") ||
-                                    item.urlString.lowercased().contains("sink.apps.grok.bot") {
+                                    BrowserSettings.isBlockedLegacyRemoteHost(item.urlString) {
                                     coordinator.tabManager.load(url: settings.sinkBaseURL)
                                 } else if let url = item.url {
                                     coordinator.tabManager.load(url: url)

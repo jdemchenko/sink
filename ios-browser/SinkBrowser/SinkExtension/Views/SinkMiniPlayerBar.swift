@@ -20,18 +20,26 @@ struct SinkMiniPlayerBar: View {
         gen.impactOccurred()
     }
 
+    private var verticalOpacity: Double {
+        guard dragOffset > 0 else { return 1.0 }
+        return Double(max(0.35, 1.0 - (dragOffset / 110.0)))
+    }
+
     var body: some View {
         if let track = sink.currentTrack {
             VStack(spacing: 0) {
-                // Subtle grab handle making swipe-down-to-hide immediately discoverable
+                // Subtle grab handle making swipe-up-to-expand and swipe-down-to-hide discoverable
                 Capsule()
-                    .fill(Color.white.opacity(0.28))
+                    .fill(Color.white.opacity(0.30))
                     .frame(width: 34, height: 3.5)
                     .padding(.top, 5)
                     .padding(.bottom, 1)
 
                 HStack(spacing: 10) {
-                    Button(action: onTapExpand) {
+                    Button {
+                        guard abs(dragOffset) < 6 else { return }
+                        onTapExpand()
+                    } label: {
                         HStack(spacing: 10) {
                             artworkThumb(url: track.effectiveArtworkURL)
 
@@ -142,19 +150,42 @@ struct SinkMiniPlayerBar: View {
             .padding(.horizontal, 10)
             .padding(.bottom, 4)
             .offset(y: dragOffset)
-            .opacity(Double(max(0.35, 1.0 - (dragOffset / 110.0))))
+            .opacity(verticalOpacity)
             .simultaneousGesture(
-                DragGesture(minimumDistance: 10)
+                DragGesture(minimumDistance: 12)
                     .onChanged { value in
-                        guard value.translation.height > 0,
-                              abs(value.translation.height) > abs(value.translation.width) * 1.1
-                        else { return }
-                        dragOffset = min(96, value.translation.height)
+                        let dy = value.translation.height
+                        let dx = value.translation.width
+                        guard abs(dy) > abs(dx) * 1.1 else { return }
+                        if dy > 0 {
+                            dragOffset = min(96, dy)
+                        } else {
+                            // Elastic lift upward when swiping up to expand into the full player
+                            dragOffset = max(-54, dy * 0.55)
+                        }
                     }
                     .onEnded { value in
-                        guard dragOffset > 0 else { return }
-                        let shouldHide = value.translation.height > 26 || value.predictedEndTranslation.height > 52
-                        if shouldHide {
+                        let dy = value.translation.height
+                        let dx = value.translation.width
+                        let predictedDy = value.predictedEndTranslation.height
+                        let isVertical = abs(dy) > abs(dx) * 1.05 || abs(dragOffset) > 0
+                        guard isVertical else {
+                            if dragOffset != 0 {
+                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                                    dragOffset = 0
+                                }
+                            }
+                            return
+                        }
+
+                        let shouldExpand = dy < -24 || predictedDy < -48
+                        let shouldHide = dy > 26 || predictedDy > 52
+
+                        if shouldExpand {
+                            triggerHaptic(.light)
+                            dragOffset = 0
+                            onTapExpand()
+                        } else if shouldHide {
                             triggerHaptic(.light)
                             dragOffset = 0
                             onHide()

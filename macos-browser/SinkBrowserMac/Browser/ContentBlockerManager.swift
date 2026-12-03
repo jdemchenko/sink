@@ -1,0 +1,408 @@
+import Foundation
+import WebKit
+
+/// Compiles and caches a comprehensive native WebKit Content Rule List (`WKContentRuleList`)
+/// plus a companion cosmetic/YouTube ad-blocker script (`AdBlockerScript.js`) to block global &
+/// Russian ad networks, pop-unders, trackers, and YouTube ads without breaking Sink playback.
+@MainActor
+final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
+    nonisolated static let adBlockerBridgeHandlerName = "sinkAdBlockerBridge"
+
+    private static let ruleListID = "bot.grok.sink.browser.adblocker.v6"
+    private static let legacyRuleListIDs = [
+        "bot.grok.sink.browser.trackers.v1",
+        "bot.grok.sink.browser.trackers.v2",
+        "bot.grok.sink.browser.trackers.v3",
+        "bot.grok.sink.browser.adblocker.v4",
+        "bot.grok.sink.browser.adblocker.v5",
+    ]
+
+    private(set) var compiledRuleList: WKContentRuleList?
+    private let adBlockerScriptSource: String
+    private var prepareTask: Task<WKContentRuleList?, Never>?
+
+    var onAdBlocked: ((Int) -> Void)?
+
+    override init() {
+        self.adBlockerScriptSource = Self.loadAdBlockerScript()
+        super.init()
+    }
+
+    func prepareRuleListIfNeeded() async -> WKContentRuleList? {
+        if let compiledRuleList { return compiledRuleList }
+        if let prepareTask { return await prepareTask.value }
+
+        let task = Task<WKContentRuleList?, Never> { @MainActor [weak self] in
+            guard let self, let store = WKContentRuleListStore.default() else { return nil }
+
+            // Clean up legacy rule lists asynchronously so stale rules never linger on disk.
+            for legacyID in Self.legacyRuleListIDs {
+                try? await store.removeContentRuleList(forIdentifier: legacyID)
+            }
+
+            if let existing = try? await store.contentRuleList(forIdentifier: Self.ruleListID) {
+                self.compiledRuleList = existing
+                return existing
+            }
+
+            do {
+                let compiled = try await store.compileContentRuleList(
+                    forIdentifier: Self.ruleListID,
+                    encodedContentRuleList: Self.adBlockRulesJSON
+                )
+                self.compiledRuleList = compiled
+                return compiled
+            } catch {
+                print("[ContentBlockerManager] Rule compile failed: \(error)")
+                return nil
+            }
+        }
+        self.prepareTask = task
+        let result = await task.value
+        self.prepareTask = nil
+        return result
+    }
+
+    func makeAdBlockerUserScript(settings: BrowserSettings) -> WKUserScript {
+        let enabledFlag = settings.trackerBlockingEnabled ? "true" : "false"
+        let popupsFlag = settings.blockPopups ? "true" : "false"
+        let bootstrap = """
+        window.__sinkAdBlockerInitialEnabled = \(enabledFlag);
+        window.__sinkAdBlockerBlockPopups = \(popupsFlag);
+        \(adBlockerScriptSource)
+        """
+        // Inject into ALL frames (`forMainFrameOnly: false`) so embedded YouTube iframes
+        // also receive ad-stripping & live toggle updates; `AdBlockerScript.js` skips loopback
+        // main frames (`127.0.0.1`/`localhost`) while still protecting child YouTube embeds.
+        return WKUserScript(
+            source: bootstrap,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false,
+            in: .page
+        )
+    }
+
+    func pushSettings(_ settings: BrowserSettings, to webViews: [WKWebView]) {
+        let enabled = settings.trackerBlockingEnabled ? "true" : "false"
+        let popups = settings.blockPopups ? "true" : "false"
+        // Update top frame (if installed) AND broadcast down to any child iframes (e.g. YouTube embed inside Sink).
+        let js = """
+        (function(){
+          if (window.__sinkAdBlocker && window.__sinkAdBlocker.setEnabled) {
+            window.__sinkAdBlocker.setEnabled(\(enabled), \(popups));
+          }
+          try {
+            var frames = document.querySelectorAll('iframe');
+            for (var i = 0; i < frames.length; i++) {
+              try {
+                frames[i].contentWindow.postMessage({ __sinkAdBlockerCmd: 'setEnabled', enabled: \(enabled), blockPopups: \(popups) }, '*');
+              } catch (e) {}
+            }
+          } catch (e) {}
+        })();
+        """
+        for webView in webViews {
+            webView.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+        }
+    }
+
+    /// Fast host check used by `TabWebViewDelegate.createWebViewWith` to block clickjack/pop-under tabs.
+    nonisolated static func isKnownAdOrPopupHost(_ rawHost: String) -> Bool {
+        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !host.isEmpty else { return false }
+        for domain in popupAndAdHostSuffixes {
+            if host == domain || host.hasSuffix("." + domain) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private nonisolated static let popupAndAdHostSuffixes: [String] = [
+        "doubleclick.net",
+        "googlesyndication.com",
+        "googleadservices.com",
+        "popads.net",
+        "popcash.net",
+        "propellerads.com",
+        "adsterra.com",
+        "highperformanceformat.com",
+        "exoclick.com",
+        "exosrv.com",
+        "juicyads.com",
+        "trafficjunky.com",
+        "admaven.com",
+        "hilltopads.net",
+        "clickadu.com",
+        "onclickalgo.com",
+        "monetag.com",
+        "galaksion.com",
+        "richads.com",
+        "evadav.com",
+        "pushground.com",
+        "adcash.com",
+        "ero-advertising.com",
+        "taboola.com",
+        "outbrain.com",
+        "mgid.com",
+        "yabs.yandex.ru",
+        "an.yandex.ru",
+        "ads.adfox.ru",
+        "ad.adriver.ru",
+        "ad.mail.ru",
+        "r.mradx.net",
+        "directadvert.ru",
+        "marketgid.com",
+        "advmaker.net",
+        "advmaker.ru",
+        "videoroll.net",
+        "videonow.ru",
+        "adwise.agency",
+        "beseed.ru",
+        "pladform.ru",
+        "trafmag.com",
+        "kadam.net",
+        "octoclick.com",
+        "adskeeper.com",
+        "adskeeper.co.uk",
+        "clickstar.me",
+        "dao.ad",
+    ]
+
+    // MARK: - WKScriptMessageHandler
+
+    nonisolated func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard message.name == Self.adBlockerBridgeHandlerName,
+              let dict = message.body as? [String: Any],
+              (dict["type"] as? String) == "adBlocked"
+        else { return }
+        let count = max(1, min(100, (dict["count"] as? NSNumber)?.intValue ?? 1))
+        Task { @MainActor [weak self] in
+            self?.onAdBlocked?(count)
+        }
+    }
+
+    private static func loadAdBlockerScript() -> String {
+        if let url = Bundle.main.url(forResource: "AdBlockerScript", withExtension: "js"),
+           let src = try? String(contentsOf: url, encoding: .utf8) {
+            return src
+        }
+        return ""
+    }
+
+    /// Native WebKit Content Blocker JSON (`WKContentRuleList`).
+    /// Raw Swift multiline literal (`#"""..."""#`): contents are verbatim JSON passed directly to WebKit.
+    /// Strict WebKit ASCII regex subset only (no lookaheads, no `(?:)`, no `\d`/`\w`,
+    /// never mixing `if-domain` and `unless-domain`, compact domain groups for fast DFA compile).
+    nonisolated static let adBlockRulesJSON = #"""
+    [
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(doubleclick\\.net|googlesyndication\\.com|googleadservices\\.com|adservice\\.google\\.com|adservice\\.google\\.ru|imasdk\\.googleapis\\.com|2mdn\\.net)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(criteo\\.com|criteo\\.net|pubmatic\\.com|rubiconproject\\.com|openx\\.net|adnxs\\.com|casalemedia\\.com|indexww\\.com|advertising\\.com|adform\\.net|adsrvr\\.org|smartadserver\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(amazon-adsystem\\.com|media\\.net|sharethrough\\.com|triplelift\\.com|yieldmo\\.com|gumgum\\.com|teads\\.tv|bidswitch\\.net|33across\\.com|contextweb\\.com|sovrn\\.com|lijit\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(taboola\\.com|outbrain\\.com|revcontent\\.com|mgid\\.com|zergnet\\.com|dianomi\\.com|nativo\\.com|connatix\\.com|primis\\.tech|anyclip\\.com|undertone\\.com|zemanta\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(popads\\.net|popcash\\.net|propellerads\\.com|adsterra\\.com|highperformanceformat\\.com|exoclick\\.com|exosrv\\.com|juicyads\\.com|trafficjunky\\.com|admaven\\.com|hilltopads\\.net|clickadu\\.com)([/?#:]|$)",
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(onclickalgo\\.com|monetag\\.com|galaksion\\.com|richads\\.com|evadav\\.com|pushground\\.com|adcash\\.com|ero-advertising\\.com|inmobi\\.com|smaato\\.net|applovin\\.com|unityads\\.unity3d\\.com)([/?#:]|$)",
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(an\\.yandex\\.ru|yabs\\.yandex\\.ru|yandexadexchange\\.net|ads\\.adfox\\.ru|adfox\\.ru|banners\\.adfox\\.ru|bs\\.yandex\\.ru|awaps\\.yandex\\.ru|awaps\\.yandex\\.net)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*passport.yandex.ru", "*music.yandex.ru", "*music.yandex.com", "*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(ad\\.mail\\.ru|r\\.mradx\\.net|target\\.my\\.com|ads\\.vk\\.com|ad\\.adriver\\.ru|content\\.adriver\\.ru|adriver\\.ru|dsp\\.rambler\\.ru|ad\\.rambler\\.ru|sape\\.ru|soloway\\.ru|betweendigital\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(hybrid\\.ai|buzzoola\\.com|moevideo\\.biz|viqeo\\.tv|nativeroll\\.tv|relap\\.io|smi2\\.ru|smi2\\.net|directadvert\\.ru|marketgid\\.com|lentainform\\.com|redtram\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(videoroll\\.net|videonow\\.ru|advmaker\\.net|advmaker\\.ru|adwise\\.agency|adforce\\.ru|beseed\\.ru|pladform\\.ru|vidoomy\\.com|aniview\\.com|springserve\\.com|vidazoo\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(getintent\\.com|adhigh\\.net|rutarget\\.ru|bumlam\\.com|am15\\.net|kadam\\.net|bodyclick\\.net|teasernet\\.com|actionteaser\\.ru|trafmag\\.com|market-place\\.su|octoclick\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(adskeeper\\.com|adskeeper\\.co\\.uk|clickstar\\.me|dao\\.ad|daopush\\.com|bidvol\\.com|advarkads\\.com|etarg\\.ru|luxup\\.ru|recreativ\\.ru|mediavenus\\.com|digitaltarget\\.ru)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://[^/]+/.*(vast|vpaid|preroll|midroll|postroll)([/?&#._-]|$)",
+          "if-domain": ["*hdrezka.film", "*hdrezka.ag", "*hdrezka.me", "*hdrezka.co", "*hdrezka.cm", "*hdrezka.tv", "*hdrezka.sh", "*hdrezka.ac", "*hdrezka.website", "*rezka.ag", "*rezka.fi", "*rezka-ua.tv"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(google-analytics\\.com|googletagmanager\\.com|stats\\.g\\.doubleclick\\.net|scorecardresearch\\.com|quantserve\\.com|chartbeat\\.com|chartbeat\\.net|hotjar\\.com|hotjar\\.io|fullstory\\.com|mouseflow\\.com|crazyegg\\.com|clarity\\.ms)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "resource-type": ["script", "image", "raw"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(mixpanel\\.com|amplitude\\.com|segment\\.io|segment\\.com|branch\\.io|adjust\\.com|appsflyer\\.com|kochava\\.com|braze\\.com|onesignal\\.com|newrelic\\.com|nr-data\\.net|heapanalytics\\.com|rlcdn\\.com|demdex\\.net|krxd\\.net|bluekai\\.com)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "resource-type": ["script", "image", "raw"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(connect\\.facebook\\.net/signals|pixel\\.facebook\\.com|analytics\\.tiktok\\.com|sc-static\\.net|ads-twitter\\.com|static\\.ads-twitter\\.com|snap\\.licdn\\.com|ct\\.pinterest\\.com|mc\\.yandex\\.ru/metrika|mc\\.yandex\\.ru/watch|top-fwz1\\.mail\\.ru|counter\\.rambler\\.ru|counter\\.yadro\\.ru|vk\\.com/rtrg)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "resource-type": ["script", "image", "raw"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(youtube\\.com|youtube-nocookie\\.com)/(api/stats/ads|api/stats/atr|pagead/|ptracking|get_midroll_info|pcs/activeview)",
+          "if-domain": ["*youtube.com", "*youtube-nocookie.com"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?googlevideo\\.com/videoplayback.*[?&](oad|adformat)=",
+          "if-domain": ["*youtube.com", "*youtube-nocookie.com"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://(googleads\\.g\\.doubleclick\\.net|static\\.doubleclick\\.net|ad\\.doubleclick\\.net|pagead2\\.googlesyndication\\.com|tpc\\.googlesyndication\\.com)/",
+          "if-domain": ["*youtube.com", "*youtube-nocookie.com"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": ".*",
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "css-display-none",
+          "selector": "ins.adsbygoogle, .adsbygoogle, [id^='div-gpt-ad-'], [id^='google_ads_iframe'], [id^='yandex_rtb_'], [class^='yandex_rtb_'], [id^='adfox_'], .ya-partner, .taboola-widget, #taboola-below-article-thumbnails, .OUTBRAIN, .mgbox, .mgid-widget, [data-ad-slot], [data-google-query-id]"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": ".*",
+          "if-domain": ["*youtube.com", "*youtube-nocookie.com"]
+        },
+        "action": {
+          "type": "css-display-none",
+          "selector": "ytm-promoted-sparkles-web-renderer, ytm-promoted-video-renderer, ytm-companion-slot, ytm-companion-ad-renderer, ytm-statement-banner-renderer, ytm-mealbar-promo-renderer, ytm-ad-slot-renderer, ytm-in-feed-ad-layout-renderer, ytm-promoted-sparkles-text-search-renderer, ytm-brand-video-shelf-renderer, ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer, ytd-display-ad-renderer, ytd-companion-slot-renderer, ytd-action-companion-ad-renderer, ytd-banner-promo-renderer, ytd-in-feed-ad-layout-renderer, ytd-promoted-video-renderer, ad-slot-renderer, .ytp-ad-overlay-container, .ytp-ad-text-overlay, .ytp-ad-message-container, .ytp-ad-player-overlay, .ytp-ad-action-interstitial, .ytp-ad-module, #player-ads, #masthead-ad, ad-badge-view-model"
+        }
+      }
+    ]
+    """#
+}

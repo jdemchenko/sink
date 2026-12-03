@@ -208,11 +208,16 @@ final class TabWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         guard let app, let tab, let url = navigationAction.request.url else { return nil }
-        if app.settings.blockPopups && navigationAction.navigationType == .other {
-            // Allow OAuth popups (Google / Telegram login) while blocking unsolicited ad popups
-            let host = url.host?.lowercased() ?? ""
-            let isAuthHost = host.contains("oauth.telegram.org") || host.contains("accounts.google.com") || host.contains("t.me")
-            if !isAuthHost {
+        let host = url.host?.lowercased() ?? ""
+        let isAuthHost = host.contains("oauth.telegram.org") || host.contains("accounts.google.com") || host.contains("t.me")
+
+        if !isAuthHost {
+            if app.settings.trackerBlockingEnabled && ContentBlockerManager.isKnownAdOrPopupHost(host) {
+                app.settings.blockedTrackersCount += 1
+                app.showToast("Рекламное окно заблокировано")
+                return nil
+            }
+            if app.settings.blockPopups && navigationAction.navigationType == .other {
                 app.settings.blockedTrackersCount += 1
                 app.showToast("Всплывающее окно заблокировано")
                 return nil

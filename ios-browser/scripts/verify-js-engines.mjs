@@ -25,6 +25,10 @@ const sinkBridgeScript = fs.readFileSync(
   path.join(root, 'SinkBrowser/SinkExtension/Resources/SinkBridgeScript.js'),
   'utf8',
 )
+const adBlockerScript = fs.readFileSync(
+  path.join(root, 'SinkBrowser/Browser/AdBlockerScript.js'),
+  'utf8',
+)
 
 // Resolve playwright from global/npx cache or local install
 let chromium
@@ -947,6 +951,133 @@ try {
       nextResult.resumedDuringTrackSwitch >= 1,
       'YouTube internal pause() during track-switch window must NOT block auto-resume on canplay',
     )
+
+    // -----------------------------------------------------------------------
+    // Test 9: AdBlockerScript.js (YouTube payload strip, ad-skipper, popup guard,
+    // toggleable cosmetic CSS, and localhost exemption)
+    // -----------------------------------------------------------------------
+    const adPage = await browser.newPage()
+    await adPage.route('https://m.youtube.com/**', async (route) => {
+      const u = route.request().url()
+      if (u.includes('/youtubei/v1/player')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            videoDetails: { videoId: 'abc123', title: 'Real Video' },
+            adPlacements: [{ adPlacementRenderer: { id: 'pre-roll-1' } }],
+            playerAds: [{ playerLegacyDesktopWatchAdsRenderer: {} }],
+            adSlots: [{ adSlotRenderer: { id: 'slot-1' } }],
+            adBreakHeartbeatParams: 'heartbeat',
+          }),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><html><head><title>YouTube</title></head><body>
+          <ytm-promoted-sparkles-web-renderer id="promo">Ad</ytm-promoted-sparkles-web-renderer>
+          <div id="movie_player" class="html5-video-player ad-showing">
+            <video id="ytv"></video>
+            <button class="ytp-ad-skip-button" onclick="window.__skipClicked = true">Skip</button>
+          </div>
+          <script>
+            window.ytInitialPlayerResponse = {
+              videoDetails: { videoId: 'init123' },
+              adPlacements: [{ id: 'init-ad' }],
+              playerAds: [{ id: 'init-pad' }]
+            };
+          </script>
+        </body></html>`,
+      })
+    })
+    await adPage.addInitScript(
+      ({ adSrc }) => {
+        window.__adMsgs = []
+        window.__openedUrls = []
+        window.open = (u) => {
+          window.__openedUrls.push(u)
+          return { closed: false }
+        }
+        window.webkit = {
+          messageHandlers: {
+            sinkAdBlockerBridge: { postMessage: (m) => window.__adMsgs.push(m) },
+          },
+        }
+        eval(adSrc)
+      },
+      { adSrc: adBlockerScript },
+    )
+    await adPage.goto('https://m.youtube.com/watch?v=abc123', { waitUntil: 'load' })
+    const adAudit = await adPage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const vid = document.getElementById('ytv')
+      let seekedTo = 0
+      Object.defineProperty(vid, 'duration', { configurable: true, get: () => 15 })
+      Object.defineProperty(vid, 'currentTime', {
+        configurable: true,
+        get: () => seekedTo,
+        set: (v) => { seekedTo = v },
+      })
+
+      const fetchRes = await fetch('https://m.youtube.com/youtubei/v1/player', { method: 'POST' })
+      const fetchJson = await fetchRes.json()
+
+      const blockedPopup = window.open('https://popads.net/pop')
+      const allowedPopup = window.open('https://example.com/ok')
+
+      await wait(450)
+      const promoDisplayWhenOn = window.getComputedStyle(document.getElementById('promo')).display
+      const videoMutedDuringAd = vid.muted
+      const skipClicked = Boolean(window.__skipClicked)
+
+      // Clear ad-showing and verify mute is restored
+      document.getElementById('movie_player').classList.remove('ad-showing')
+      await wait(420)
+      const videoMutedAfterAd = vid.muted
+
+      // Toggle ad blocker OFF live and verify cosmetic style is removed
+      window.__sinkAdBlocker.setEnabled(false)
+      const promoDisplayWhenOff = window.getComputedStyle(document.getElementById('promo')).display
+
+      return {
+        initAdsLeft: window.ytInitialPlayerResponse?.adPlacements?.length ?? -1,
+        fetchAdsLeft: (fetchJson.adPlacements?.length ?? 0) + (fetchJson.playerAds?.length ?? 0) + (fetchJson.adSlots?.length ?? 0),
+        fetchTitle: fetchJson.videoDetails?.title,
+        blockedPopupWasNull: blockedPopup === null,
+        allowedPopupOpened: allowedPopup !== null && window.__openedUrls.includes('https://example.com/ok'),
+        seekedTo,
+        skipClicked,
+        videoMutedDuringAd,
+        videoMutedAfterAd,
+        promoDisplayWhenOn,
+        promoDisplayWhenOff,
+        totalReportedBlocked: window.__adMsgs.reduce((acc, m) => acc + (m.count || 0), 0),
+      }
+    })
+    await adPage.close()
+
+    assert.equal(adAudit.initAdsLeft, 0, 'ytInitialPlayerResponse adPlacements MUST be stripped')
+    assert.equal(adAudit.fetchAdsLeft, 0, 'YouTube /youtubei/v1/player ads MUST be stripped')
+    assert.equal(adAudit.fetchTitle, 'Real Video', 'YouTube videoDetails MUST stay intact')
+    assert.equal(adAudit.blockedPopupWasNull, true, 'Ad pop-under window.open MUST be blocked')
+    assert.equal(adAudit.allowedPopupOpened, true, 'Normal window.open MUST still work')
+    assert.ok(adAudit.seekedTo > 14, 'In-player YouTube ad MUST fast-forward to end')
+    assert.equal(adAudit.skipClicked, true, 'Skip Ad button MUST be clicked automatically')
+    assert.equal(adAudit.videoMutedDuringAd, true, 'In-player ad MUST be muted')
+    assert.equal(adAudit.videoMutedAfterAd, false, 'Original mute state MUST restore after ad ends')
+    assert.equal(adAudit.promoDisplayWhenOn, 'none', 'YouTube promoted banner MUST be hidden when enabled')
+    assert.notEqual(adAudit.promoDisplayWhenOff, 'none', 'Cosmetic CSS MUST detach immediately when disabled')
+    assert.ok(adAudit.totalReportedBlocked >= 4, `Blocked ad count must report to Swift (got ${adAudit.totalReportedBlocked})`)
+
+    // Localhost exemption: AdBlockerScript must NOT activate on 127.0.0.1 Sink SPA
+    const localAdPage = await browser.newPage()
+    await localAdPage.addInitScript(({ adSrc }) => { eval(adSrc) }, { adSrc: adBlockerScript })
+    await localAdPage.goto(`http://127.0.0.1:${port}/app/library`, { waitUntil: 'domcontentloaded' })
+    const localInstalled = await localAdPage.evaluate(() => Boolean(window.__sinkAdBlockerInstalled))
+    await localAdPage.close()
+    assert.equal(localInstalled, false, 'AdBlockerScript MUST NOT activate on 127.0.0.1 local Sink server')
   } finally {
     server.close()
   }

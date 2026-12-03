@@ -192,6 +192,53 @@ for top in ("SinkBrowser", "SinkBrowserTests"):
             if ".playbackState =" in raw:
                 errors.append(f"macOS-only MPNowPlayingInfoCenter.playbackState used in {rel}")
 
+# 6. Validate ContentBlockerManager WKContentRuleList JSON & WebKit regex subset
+cb_path = os.path.join(ROOT, "SinkBrowser", "Browser", "ContentBlockerManager.swift")
+with open(cb_path, "r", encoding="utf-8") as f:
+    cb_raw = f.read()
+m_cb = re.search(r'adBlockRulesJSON\s*=\s*#"""\n(.*?)\n\s*"""#', cb_raw, re.DOTALL)
+if not m_cb:
+    errors.append("ContentBlockerManager.swift missing adBlockRulesJSON raw multiline string")
+else:
+    raw_lines = m_cb.group(1).splitlines()
+    non_empty = [ln for ln in raw_lines if ln.strip()]
+    indent = min(len(ln) - len(ln.lstrip(" ")) for ln in non_empty) if non_empty else 0
+    json_str = "\n".join(ln[indent:] if len(ln) >= indent else ln for ln in raw_lines)
+    try:
+        rules = json.loads(json_str)
+        if not isinstance(rules, list) or len(rules) < 10:
+            errors.append(f"ContentBlockerManager rules must be a rich list (>=10), got {len(rules) if isinstance(rules, list) else type(rules)}")
+        valid_actions = {"block", "block-cookies", "css-display-none", "ignore-previous-rules", "make-https"}
+        valid_res_types = {"document", "image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup"}
+        valid_load_types = {"first-party", "third-party"}
+        for idx, rule in enumerate(rules):
+            trig = rule.get("trigger", {})
+            act = rule.get("action", {})
+            uf = trig.get("url-filter", "")
+            if not uf or not all(ord(c) < 128 for c in uf):
+                errors.append(f"Rule {idx}: url-filter must be non-empty ASCII")
+            for bad_tok in ("(?:", "(?=", "(?!", "\\d", "\\w", "\\s"):
+                if bad_tok in uf:
+                    errors.append(f"Rule {idx}: url-filter uses unsupported WebKit regex token {bad_tok}")
+            try:
+                re.compile(uf)
+            except re.error as rex:
+                errors.append(f"Rule {idx}: invalid regex in url-filter: {rex}")
+            if "if-domain" in trig and "unless-domain" in trig:
+                errors.append(f"Rule {idx}: cannot combine if-domain and unless-domain")
+            for rt in trig.get("resource-type", []):
+                if rt not in valid_res_types:
+                    errors.append(f"Rule {idx}: invalid resource-type {rt}")
+            for lt in trig.get("load-type", []):
+                if lt not in valid_load_types:
+                    errors.append(f"Rule {idx}: invalid load-type {lt}")
+            if act.get("type") not in valid_actions:
+                errors.append(f"Rule {idx}: invalid action.type {act.get('type')}")
+            if act.get("type") == "css-display-none" and not act.get("selector"):
+                errors.append(f"Rule {idx}: css-display-none missing selector")
+    except Exception as exc:
+        errors.append(f"ContentBlockerManager.adBlockRulesJSON invalid JSON: {exc}")
+
 if errors:
     print("VERIFICATION FAILED:")
     for e in errors:

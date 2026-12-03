@@ -49,6 +49,7 @@
 		0F4FE7F97C5C42EEF4FECAD2 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B566FB00376D9AB16C1340B4 /* PrivacyInfo.xcprivacy */; };
 		CC8710438FCC821B9785B9AC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 490382F94FD03F715EEC0917 /* Assets.xcassets */; };
 		4BFB76C6B871ABFA9FC54B6A /* SinkBridgeScript.js in Resources */ = {isa = PBXBuildFile; fileRef = CF330A9315099B4852FD1BC0 /* SinkBridgeScript.js */; };
+		E10000080000000000000008 /* AdBlockerScript.js in Resources */ = {isa = PBXBuildFile; fileRef = E20000080000000000000008 /* AdBlockerScript.js */; };
 		E10000010000000000000001 /* SinkEmbeddedServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000010000000000000001 /* SinkEmbeddedServer.swift */; };
 		E10000020000000000000002 /* SinkImportEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000020000000000000002 /* SinkImportEngine.swift */; };
 		E10000030000000000000003 /* SinkLyricsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000030000000000000003 /* SinkLyricsService.swift */; };
@@ -77,6 +78,7 @@
 		BCE6413F1ACD9618ABDEC0F9 /* BookmarksStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BookmarksStore.swift"; path = "SinkBrowser/Browser/BookmarksStore.swift"; sourceTree = SOURCE_ROOT; };
 		8DAEFB6BBC4B32EF636039F8 /* BrowserWebViewFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserWebViewFactory.swift"; path = "SinkBrowser/Browser/BrowserWebViewFactory.swift"; sourceTree = SOURCE_ROOT; };
 		7B0B9E0B4F484C03E850C8A3 /* ContentBlockerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ContentBlockerManager.swift"; path = "SinkBrowser/Browser/ContentBlockerManager.swift"; sourceTree = SOURCE_ROOT; };
+		E20000080000000000000008 /* AdBlockerScript.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "AdBlockerScript.js"; path = "SinkBrowser/Browser/AdBlockerScript.js"; sourceTree = SOURCE_ROOT; };
 		EB2BCD96BA6101F9A540CF0B /* DownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DownloadManager.swift"; path = "SinkBrowser/Browser/DownloadManager.swift"; sourceTree = SOURCE_ROOT; };
 		0314A045263B4B20584F3E26 /* HTTPSUpgradePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HTTPSUpgradePolicy.swift"; path = "SinkBrowser/Browser/HTTPSUpgradePolicy.swift"; sourceTree = SOURCE_ROOT; };
 		D871700A25A22361CC7C230B /* TabManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TabManager.swift"; path = "SinkBrowser/Browser/TabManager.swift"; sourceTree = SOURCE_ROOT; };
@@ -161,6 +163,7 @@
 				BCE6413F1ACD9618ABDEC0F9 /* BookmarksStore.swift */,
 				8DAEFB6BBC4B32EF636039F8 /* BrowserWebViewFactory.swift */,
 				7B0B9E0B4F484C03E850C8A3 /* ContentBlockerManager.swift */,
+				E20000080000000000000008 /* AdBlockerScript.js */,
 				EB2BCD96BA6101F9A540CF0B /* DownloadManager.swift */,
 				0314A045263B4B20584F3E26 /* HTTPSUpgradePolicy.swift */,
 				D871700A25A22361CC7C230B /* TabManager.swift */,
@@ -380,6 +383,7 @@
 				0F4FE7F97C5C42EEF4FECAD2 /* PrivacyInfo.xcprivacy */,
 				CC8710438FCC821B9785B9AC /* Assets.xcassets */,
 				4BFB76C6B871ABFA9FC54B6A /* SinkBridgeScript.js */,
+				E10000080000000000000008 /* AdBlockerScript.js in Resources */,
 				E10000070000000000000007 /* SinkWebApp in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

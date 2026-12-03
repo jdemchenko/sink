@@ -100,7 +100,7 @@ final class AppCoordinator: ObservableObject {
             guard let self else { return }
             _ = await self.contentBlocker.prepareRuleListIfNeeded()
             self.webViewFactory.applyContentBlockerState(
-                enabled: self.settings.trackerBlockingEnabled,
+                settings: self.settings,
                 to: self.tabManager.allActiveWebViews
             )
         }
@@ -111,6 +111,10 @@ final class AppCoordinator: ObservableObject {
             self?.tabManager.updateMediaIndicator(for: webView, isPlaying: isPlaying)
         }
 
+        contentBlocker.onAdBlocked = { [weak self] count in
+            self?.settings.blockedTrackersCount += count
+        }
+
         // Propagate Background Audio & Content Blocker settings live to open WKWebViews
         settings.objectWillChange
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
@@ -118,7 +122,7 @@ final class AppCoordinator: ObservableObject {
                 guard let self else { return }
                 self.mediaEngine.pushSettings(self.settings, to: self.allWebViewsIncludingSink)
                 self.webViewFactory.applyContentBlockerState(
-                    enabled: self.settings.trackerBlockingEnabled,
+                    settings: self.settings,
                     to: self.tabManager.allActiveWebViews
                 )
             }

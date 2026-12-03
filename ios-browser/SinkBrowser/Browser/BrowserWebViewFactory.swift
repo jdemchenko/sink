@@ -64,13 +64,26 @@ final class BrowserWebViewFactory {
         return webView
     }
 
-    func applyContentBlockerState(enabled: Bool, to webViews: [WKWebView]) {
-        guard let ruleList = contentBlocker.compiledRuleList else { return }
-        for webView in webViews {
-            let controller = webView.configuration.userContentController
-            controller.remove(ruleList)
-            if enabled {
-                controller.add(ruleList)
+    func applyContentBlockerState(settings: BrowserSettings, to webViews: [WKWebView]) {
+        contentBlocker.pushSettings(settings, to: webViews)
+        let enabled = settings.trackerBlockingEnabled
+        if let ruleList = contentBlocker.compiledRuleList {
+            for webView in webViews {
+                let controller = webView.configuration.userContentController
+                controller.remove(ruleList)
+                if enabled {
+                    controller.add(ruleList)
+                }
+            }
+        } else if enabled {
+            Task { @MainActor [weak self] in
+                guard let self, let compiled = await self.contentBlocker.prepareRuleListIfNeeded() else { return }
+                guard settings.trackerBlockingEnabled else { return }
+                for webView in webViews {
+                    let controller = webView.configuration.userContentController
+                    controller.remove(compiled)
+                    controller.add(compiled)
+                }
             }
         }
     }
@@ -105,8 +118,15 @@ final class BrowserWebViewFactory {
             name: MediaBackgroundingEngine.mediaBridgeHandlerName
         )
 
-        if includeContentBlocker, settings.trackerBlockingEnabled, let ruleList = contentBlocker.compiledRuleList {
-            contentController.add(ruleList)
+        if includeContentBlocker {
+            contentController.addUserScript(contentBlocker.makeAdBlockerUserScript(settings: settings))
+            contentController.add(
+                WeakScriptMessageHandler(delegate: contentBlocker),
+                name: ContentBlockerManager.adBlockerBridgeHandlerName
+            )
+            if settings.trackerBlockingEnabled, let ruleList = contentBlocker.compiledRuleList {
+                contentController.add(ruleList)
+            }
         }
 
         config.userContentController = contentController

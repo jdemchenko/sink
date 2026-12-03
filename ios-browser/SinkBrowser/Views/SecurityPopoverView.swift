@@ -27,6 +27,21 @@ struct SecurityPopoverView: View {
 
                 Section("Управление страницей") {
                     Toggle(isOn: Binding(
+                        get: { coordinator.settings.trackerBlockingEnabled },
+                        set: { coordinator.settings.trackerBlockingEnabled = $0 }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label("Блокировка рекламы и трекеров", systemImage: "checkmark.shield")
+                            if coordinator.settings.blockedTrackersCount > 0 {
+                                Text("Заблокировано: \(coordinator.settings.blockedTrackersCount)")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .tint(SinkTheme.tealBright)
+
+                    Toggle(isOn: Binding(
                         get: { coordinator.settings.backgroundAudioEnabled },
                         set: { coordinator.settings.backgroundAudioEnabled = $0 }
                     )) {
@@ -89,11 +104,14 @@ struct SecurityPopoverView: View {
     }
 
     private var securitySummary: String {
+        let blockerLabel = coordinator.settings.trackerBlockingEnabled
+            ? "блокировщик рекламы активен"
+            : "блокировщик рекламы отключён"
         if tab.isStartPage {
-            return "Защищено HTTPS-First и блокировщиком трекеров"
+            return "HTTPS-First · \(blockerLabel)"
         }
         return tab.isSecureHTTPS
-            ? "Защищённое HTTPS-соединение"
-            : "Незащищённое HTTP-соединение (данные не шифруются)"
+            ? "Защищённое HTTPS-соединение · \(blockerLabel)"
+            : "Незащищённое HTTP-соединение · \(blockerLabel)"
     }
 }

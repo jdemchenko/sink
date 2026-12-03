@@ -72,19 +72,33 @@ struct SettingsView: View {
                 }
 
                 // MARK: - Privacy & Security
-                Section("Приватность и безопасность") {
-                    Toggle("HTTPS-First (автопереход на HTTPS)", isOn: $settings.httpsFirstEnabled)
-                        .tint(SinkTheme.tealBright)
-                    Toggle("Блокировка трекеров (WKContentRuleList)", isOn: $settings.trackerBlockingEnabled)
+                Section {
+                    Toggle("Блокировка рекламы и трекеров", isOn: $settings.trackerBlockingEnabled)
                         .tint(SinkTheme.tealBright)
                     Toggle("Блокировать всплывающие окна", isOn: $settings.blockPopups)
                         .tint(SinkTheme.tealBright)
+                    Toggle("HTTPS-First (автопереход на HTTPS)", isOn: $settings.httpsFirstEnabled)
+                        .tint(SinkTheme.tealBright)
+
+                    if settings.blockedTrackersCount > 0 {
+                        HStack {
+                            Text("Заблокировано рекламы и трекеров")
+                            Spacer()
+                            Text("\(settings.blockedTrackersCount)")
+                                .font(.footnote.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(SinkTheme.tealBright)
+                        }
+                    }
 
                     Button(role: .destructive) {
                         showClearConfirm = true
                     } label: {
                         Label("Очистить кэш, cookies и историю", systemImage: "trash")
                     }
+                } header: {
+                    Text("Приватность и блокировщик рекламы")
+                } footer: {
+                    Text("Нативный WKContentRuleList + косметический фильтр режут рекламные сети (Google, РСЯ/AdFox, myTarget, pop-under), трекеры и рекламу на YouTube во вкладках браузера.")
                 }
 
                 // MARK: - Search & Browsing

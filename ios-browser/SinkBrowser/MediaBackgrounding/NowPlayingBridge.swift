@@ -14,17 +14,21 @@ struct ActiveMediaTelemetry: Equatable {
     var sourceURL: URL?
 }
 
-/// Bridges browser & Sink media playback with iOS Lock Screen / Control Center (`MPRemoteCommandCenter`
-/// + `MPNowPlayingInfoCenter`) while respecting `WKWebView`'s `com.apple.WebKit.GPU` audio pipeline.
+/// Authoritative iOS Lock Screen / Control Center / AirPods Now Playing controller.
 ///
 /// Key iOS invariants:
-/// - Calls `UIApplication.shared.beginReceivingRemoteControlEvents()` and registers native
-///   `MPRemoteCommandCenter` targets (`nextTrack`, `previousTrack`, `play`, `pause`, `togglePlayPause`,
-///   `changePlaybackPosition`) while keeping `skipForward`/`skipBackward` disabled. This guarantees
-///   `mediaremoted` routes Lock Screen Next/Prev to Sink Browser instead of falling back to another
-///   music app (e.g. Yandex Music) during screen lock or YouTube track-load transitions.
-/// - NEVER calls `AVAudioSession.sharedInstance().setActive(true)` here (avoiding WebKit GPU
-///   preemption / unlock auto-pause).
+/// - Pairs `MPRemoteCommandCenter.shared()` + `MPNowPlayingInfoCenter.default()` with
+///   `AudioSessionManager.shared.claimPlaybackOwnership(...)` (an in-process silent PCM
+///   `AVAudioPlayer` anchor on `.playback`), so `mediaremoted` treats `SinkBrowser` itself as the
+///   active native audio owner and NEVER falls back to another app (e.g. Yandex Music) on Lock
+///   Screen `Next`/`Prev` — even when WebKit pauses briefly on lock or swaps YouTube videos.
+/// - Re-asserts `MPRemoteCommandCenter` enabled states and `MPNowPlayingInfoCenter` metadata after
+///   background/lock transitions and WebKit `mediaState` bursts, defeating WebKit's internal
+///   `RemoteCommandListenerIOS` whenever WebKit tries to disable `nextTrackCommand` or clear
+///   `nowPlayingInfo`.
+/// - Executes remote command callbacks synchronously on `MainActor` inside `MPRemoteCommand`
+///   targets before returning `.success`, guaranteeing `UIBackgroundTask` acquisition before iOS
+///   returns from the background remote-control IPC wake.
 /// - Deduplicates remote actions within a short window so if both native `MPRemoteCommandCenter`
 ///   and WebKit `navigator.mediaSession` fire from the same Lock Screen tap, only one skip runs.
 @MainActor
@@ -35,6 +39,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     weak var activeWebView: WKWebView?
 
     var onWebViewMediaStateChanged: ((WKWebView, Bool) -> Void)?
+    var onWebViewMediaTelemetry: ((WKWebView, ActiveMediaTelemetry) -> Void)?
     var onRemotePlay: (() -> Void)?
     var onRemotePause: (() -> Void)?
     var onRemoteTogglePlayPause: (() -> Void)?
@@ -43,17 +48,34 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     var onRemoteSeek: ((Double) -> Void)?
     var onJSRemoteCommand: ((String, WKWebView?) -> Void)?
 
+    private struct AuthoritativeNowPlayingState {
+        var title: String
+        var artist: String
+        var album: String
+        var artworkURL: URL?
+        var isPlaying: Bool
+        var currentTime: Double
+        var duration: Double
+        var isSinkOwned: Bool
+        var enabled: Bool
+        var updatedAt: Date
+    }
+
     private var remoteCommandsInstalled = false
+    private var hasRegisteredRemoteControlEventsWithWindow = false
     private var lastRemoteCommandDates: [String: Date] = [:]
     private var artworkCache: [URL: UIImage] = [:]
     private var currentArtworkURL: URL?
     private var currentArtworkImage: UIImage?
     private var lastNowPlayingSignature: String = ""
+    private var authoritativeState: AuthoritativeNowPlayingState?
+    private var ownershipGuardTimer: Timer?
+    private var scheduledReassertWorkItems: [DispatchWorkItem] = []
 
     override init() {
         super.init()
-        UIApplication.shared.beginReceivingRemoteControlEvents()
         installRemoteCommands()
+        ensureRemoteControlRegistration()
     }
 
     /// Returns `true` if this remote command has not already been handled within `window` seconds.
@@ -70,6 +92,35 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         lastRemoteCommandDates[key] = Date()
     }
 
+    /// Ensures UIKit's remote-control responder chain is registered once a `UIWindow` exists
+    /// (calling `beginReceivingRemoteControlEvents()` during `App.init()` before any `UIWindow`
+    /// is attached can be ignored on iOS).
+    func ensureRemoteControlRegistration() {
+        let hasKeyWindow = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .contains(where: \.isKeyWindow)
+
+        if !hasRegisteredRemoteControlEventsWithWindow || hasKeyWindow {
+            UIApplication.shared.beginReceivingRemoteControlEvents()
+            if hasKeyWindow {
+                hasRegisteredRemoteControlEventsWithWindow = true
+            }
+        }
+    }
+
+    private nonisolated func runRemoteHandlerOnMainActor(_ work: @escaping @MainActor @Sendable () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                work()
+            }
+        } else {
+            Task { @MainActor in
+                work()
+            }
+        }
+    }
+
     private func installRemoteCommands() {
         guard !remoteCommandsInstalled else { return }
         remoteCommandsInstalled = true
@@ -79,11 +130,14 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         // Never let iOS turn Lock Screen side controls into ±10s skip buttons.
         center.skipForwardCommand.isEnabled = false
         center.skipBackwardCommand.isEnabled = false
+        center.seekForwardCommand.isEnabled = false
+        center.seekBackwardCommand.isEnabled = false
 
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.shouldAcceptRemoteCommand("play") else { return }
+            guard let self else { return .success }
+            self.runRemoteHandlerOnMainActor {
+                guard self.shouldAcceptRemoteCommand("play") else { return }
                 if let onPlay = self.onRemotePlay {
                     onPlay()
                 } else {
@@ -95,8 +149,9 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.shouldAcceptRemoteCommand("pause") else { return }
+            guard let self else { return .success }
+            self.runRemoteHandlerOnMainActor {
+                guard self.shouldAcceptRemoteCommand("pause") else { return }
                 if let onPause = self.onRemotePause {
                     onPause()
                 } else {
@@ -108,8 +163,9 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         center.togglePlayPauseCommand.isEnabled = true
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.shouldAcceptRemoteCommand("toggle") else { return }
+            guard let self else { return .success }
+            self.runRemoteHandlerOnMainActor {
+                guard self.shouldAcceptRemoteCommand("toggle") else { return }
                 if let onToggle = self.onRemoteTogglePlayPause {
                     onToggle()
                 } else {
@@ -121,8 +177,9 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         center.nextTrackCommand.isEnabled = true
         center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.shouldAcceptRemoteCommand("next") else { return }
+            guard let self else { return .success }
+            self.runRemoteHandlerOnMainActor {
+                guard self.shouldAcceptRemoteCommand("next") else { return }
                 if let onNext = self.onRemoteNextTrack {
                     onNext()
                 } else {
@@ -134,8 +191,9 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
 
         center.previousTrackCommand.isEnabled = true
         center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.shouldAcceptRemoteCommand("prev") else { return }
+            guard let self else { return .success }
+            self.runRemoteHandlerOnMainActor {
+                guard self.shouldAcceptRemoteCommand("prev") else { return }
                 if let onPrev = self.onRemotePreviousTrack {
                     onPrev()
                 } else {
@@ -150,9 +208,9 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
             guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
                 return .commandFailed
             }
+            guard let self else { return .success }
             let targetSec = posEvent.positionTime
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            self.runRemoteHandlerOnMainActor {
                 if let onSeek = self.onRemoteSeek {
                     onSeek(targetSec)
                 } else {
@@ -163,12 +221,14 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         }
     }
 
-    /// Re-asserts track-switch remote command availability (WebKit's internal `RemoteCommandListener`
-    /// can temporarily toggle `nextTrackCommand.isEnabled = false` while a `<video>` reloads).
+    /// Re-asserts track-switch remote command availability (WebKit's internal `RemoteCommandListenerIOS`
+    /// aggressively flips `nextTrackCommand.isEnabled = false` while a `<video>` locks, buffers, or reloads).
     func ensureTrackSwitchCommandsEnabled() {
         let center = MPRemoteCommandCenter.shared()
         if center.skipForwardCommand.isEnabled { center.skipForwardCommand.isEnabled = false }
         if center.skipBackwardCommand.isEnabled { center.skipBackwardCommand.isEnabled = false }
+        if center.seekForwardCommand.isEnabled { center.seekForwardCommand.isEnabled = false }
+        if center.seekBackwardCommand.isEnabled { center.seekBackwardCommand.isEnabled = false }
         if !center.nextTrackCommand.isEnabled { center.nextTrackCommand.isEnabled = true }
         if !center.previousTrackCommand.isEnabled { center.previousTrackCommand.isEnabled = true }
         if !center.playCommand.isEnabled { center.playCommand.isEnabled = true }
@@ -177,8 +237,9 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         if !center.changePlaybackPositionCommand.isEnabled { center.changePlaybackPositionCommand.isEnabled = true }
     }
 
-    /// Publishes Sink's current track metadata to `MPNowPlayingInfoCenter` without touching `AVAudioSession`,
-    /// keeping Lock Screen ownership anchored to Sink Browser across track switches and lock transitions.
+    /// Publishes Sink's current track metadata to `MPNowPlayingInfoCenter` and claims native
+    /// `AVAudioSession` + silent PCM anchor ownership while playing, preempting prior apps
+    /// (such as Yandex Music) and keeping Lock Screen Next/Prev anchored to Sink.
     func updateSinkNowPlaying(
         title: String,
         artist: String,
@@ -190,53 +251,256 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         enabled: Bool,
         force: Bool = false
     ) {
-        guard enabled else {
+        updateAuthoritativeNowPlaying(
+            title: title.isEmpty ? "Синк" : title,
+            artist: artist,
+            album: album,
+            artworkURL: artworkURL,
+            isPlaying: isPlaying,
+            currentTime: currentTime,
+            duration: duration,
+            isSinkOwned: true,
+            enabled: enabled,
+            force: force
+        )
+    }
+
+    /// Publishes an active regular browser tab's media metadata (e.g. `m.youtube.com`) to
+    /// `MPNowPlayingInfoCenter` and claims native playback ownership while playing.
+    func updateBrowserTabNowPlaying(
+        telemetry: ActiveMediaTelemetry,
+        enabled: Bool,
+        force: Bool = false
+    ) {
+        let fallbackTitle = telemetry.sourceURL?.host ?? "Sink Browser"
+        let title = telemetry.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? fallbackTitle
+            : telemetry.title
+        let artist = telemetry.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (telemetry.sourceURL?.host ?? "Sink Browser")
+            : telemetry.artist
+        updateAuthoritativeNowPlaying(
+            title: title,
+            artist: artist,
+            album: telemetry.sourceURL?.host ?? "Sink Browser",
+            artworkURL: telemetry.artworkURL,
+            isPlaying: telemetry.isPlaying,
+            currentTime: telemetry.currentTime,
+            duration: telemetry.duration,
+            isSinkOwned: false,
+            enabled: enabled,
+            force: force
+        )
+    }
+
+    private func updateAuthoritativeNowPlaying(
+        title: String,
+        artist: String,
+        album: String,
+        artworkURL: URL?,
+        isPlaying: Bool,
+        currentTime: Double,
+        duration: Double,
+        isSinkOwned: Bool,
+        enabled: Bool,
+        force: Bool
+    ) {
+        if !enabled {
+            authoritativeState = nil
+            stopOwnershipGuardTimer()
             if !lastNowPlayingSignature.isEmpty {
-                clearNowPlaying()
+                lastNowPlayingSignature = ""
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
+            if isPlaying {
+                AudioSessionManager.shared.claimPlaybackOwnership(forceReactivate: force)
+            } else {
+                AudioSessionManager.shared.stopSilentAudioAnchor()
             }
             return
         }
 
+        let previousWasPlaying = authoritativeState?.isPlaying == true
+        let state = AuthoritativeNowPlayingState(
+            title: title,
+            artist: artist,
+            album: album,
+            artworkURL: artworkURL,
+            isPlaying: isPlaying,
+            currentTime: max(0, currentTime),
+            duration: max(0, duration),
+            isSinkOwned: isSinkOwned,
+            enabled: enabled,
+            updatedAt: Date()
+        )
+        authoritativeState = state
+
+        ensureRemoteControlRegistration()
         ensureTrackSwitchCommandsEnabled()
 
-        let safeTitle = title.isEmpty ? "Синк" : title
-        let roundedPos = Int(max(0, currentTime).rounded())
-        let roundedDur = Int(max(0, duration).rounded())
-        let sig = "\(safeTitle)|\(artist)|\(album)|\(artworkURL?.absoluteString ?? "")|\(isPlaying)|\(roundedDur)"
-        // Only write on track/state/duration changes or explicit force/seek (avoids 2Hz IPC churn).
-        if !force && sig == lastNowPlayingSignature {
-            return
-        }
-        lastNowPlayingSignature = sig
-
-        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-        info[MPMediaItemPropertyTitle] = safeTitle
-        info[MPMediaItemPropertyArtist] = artist
-        info[MPMediaItemPropertyAlbumTitle] = album
-        if duration > 0 {
-            info[MPMediaItemPropertyPlaybackDuration] = duration
-        }
-        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, Double(roundedPos))
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
-
-        if let artworkURL, let cached = artworkCache[artworkURL] {
-            currentArtworkURL = artworkURL
-            currentArtworkImage = cached
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
-        } else if let artworkImage = currentArtworkImage, currentArtworkURL == artworkURL {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artworkImage.size) { _ in artworkImage }
+        if isPlaying {
+            // Claim AVAudioSession + silent PCM anchor whenever playback starts or switches track
+            // so Yandex Music / prior players are immediately evicted from mediaremoted.
+            AudioSessionManager.shared.claimPlaybackOwnership(forceReactivate: force || !previousWasPlaying)
+            startOwnershipGuardTimer()
+        } else {
+            // Keep MPNowPlayingInfoCenter + MPRemoteCommandCenter + AVAudioSession alive when paused
+            // so Lock Screen stays anchored to SinkBrowser; only stop the silent loop when paused.
+            stopOwnershipGuardTimer()
+            AudioSessionManager.shared.stopSilentAudioAnchor()
         }
 
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        let roundedDur = Int(state.duration.rounded())
+        let sig = "\(state.title)|\(state.artist)|\(state.album)|\(state.artworkURL?.absoluteString ?? "")|\(state.isPlaying)|\(roundedDur)|\(state.isSinkOwned)"
+        let liveInfo = MPNowPlayingInfoCenter.default().nowPlayingInfo
+        let liveTitle = liveInfo?[MPMediaItemPropertyTitle] as? String
+        let liveRate = (liveInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue
+        let expectedRate = state.isPlaying ? 1.0 : 0.0
+        let driftedFromSystem = (liveInfo == nil) || (liveTitle != state.title) || (liveRate != expectedRate)
+
+        if force || sig != lastNowPlayingSignature || driftedFromSystem {
+            lastNowPlayingSignature = sig
+            writeNowPlayingInfo(from: state)
+            if isPlaying && (force || !previousWasPlaying) {
+                // Counter WebKit's RemoteCommandListenerIOS writing its own Now Playing / disabling
+                // nextTrackCommand ~100-500ms after a new <video> starts playing.
+                scheduleOwnershipReasserts(delaysMs: [180, 650])
+            }
+        }
 
         if let artworkURL, artworkURL != currentArtworkURL {
             fetchArtworkIfNeeded(url: artworkURL)
         }
     }
 
+    /// Re-asserts native Now Playing & remote-command ownership across screen lock / background
+    /// transitions so WebKit GPU detach never causes `mediaremoted` to hand Lock Screen controls
+    /// back to Yandex Music.
+    func reassertNowPlayingOwnershipForBackground(isAnyMediaPlaying: Bool, isSinkQueueActive: Bool) {
+        guard isAnyMediaPlaying || isSinkQueueActive || authoritativeState != nil else { return }
+
+        ensureRemoteControlRegistration()
+        ensureTrackSwitchCommandsEnabled()
+
+        if isAnyMediaPlaying {
+            AudioSessionManager.shared.claimPlaybackOwnership(forceReactivate: false)
+            startOwnershipGuardTimer()
+        }
+
+        if let state = authoritativeState, state.enabled {
+            writeNowPlayingInfo(from: state)
+        }
+
+        if isAnyMediaPlaying || isSinkQueueActive {
+            scheduleOwnershipReasserts(delaysMs: [150, 550, 1400])
+        }
+    }
+
+    /// Schedules short post-transition re-assertions so if WebKit overwrites `MPNowPlayingInfoCenter`
+    /// or disables `nextTrackCommand` right after a video loads or locks, `SinkBrowser` wins last-write.
+    func scheduleOwnershipReasserts(delaysMs: [Int]) {
+        cancelScheduledReasserts()
+        for delayMs in delaysMs {
+            let item = DispatchWorkItem { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.reassertOwnershipIfNeeded()
+                }
+            }
+            scheduledReassertWorkItems.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
+        }
+    }
+
+    /// Called ONLY on explicit user Stop (clearing Sink playback completely).
+    /// Never called on Pause, screen lock, or `didEnterBackground`.
     func clearNowPlaying() {
+        cancelScheduledReasserts()
+        stopOwnershipGuardTimer()
+        authoritativeState = nil
         lastNowPlayingSignature = ""
+        AudioSessionManager.shared.stopSilentAudioAnchor()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func writeNowPlayingInfo(from state: AuthoritativeNowPlayingState) {
+        let elapsed: Double
+        if state.isPlaying {
+            let delta = max(0, Date().timeIntervalSince(state.updatedAt))
+            let projected = state.currentTime + delta
+            elapsed = state.duration > 0 ? min(state.duration, projected) : projected
+        } else {
+            elapsed = state.currentTime
+        }
+
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: state.title,
+            MPMediaItemPropertyArtist: state.artist,
+            MPMediaItemPropertyAlbumTitle: state.album,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyPlaybackRate: state.isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, elapsed),
+        ]
+
+        if state.duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = state.duration
+        }
+
+        if let artworkURL = state.artworkURL, let cached = artworkCache[artworkURL] {
+            currentArtworkURL = artworkURL
+            currentArtworkImage = cached
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: cached.size) { _ in cached }
+        } else if let artworkImage = currentArtworkImage, currentArtworkURL == state.artworkURL {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artworkImage.size) { _ in artworkImage }
+        }
+
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func reassertOwnershipIfNeeded() {
+        ensureRemoteControlRegistration()
+        ensureTrackSwitchCommandsEnabled()
+
+        guard let state = authoritativeState, state.enabled else { return }
+        if state.isPlaying {
+            AudioSessionManager.shared.ensureSilentAnchorRunningIfNeeded()
+        }
+
+        let liveInfo = MPNowPlayingInfoCenter.default().nowPlayingInfo
+        let liveTitle = liveInfo?[MPMediaItemPropertyTitle] as? String
+        let liveRate = (liveInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber)?.doubleValue
+        let expectedRate = state.isPlaying ? 1.0 : 0.0
+        if liveInfo == nil || liveTitle != state.title || liveRate != expectedRate {
+            writeNowPlayingInfo(from: state)
+        }
+    }
+
+    private func startOwnershipGuardTimer() {
+        guard ownershipGuardTimer == nil else { return }
+        let timer = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard self.authoritativeState?.isPlaying == true else {
+                    self.stopOwnershipGuardTimer()
+                    return
+                }
+                self.reassertOwnershipIfNeeded()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        ownershipGuardTimer = timer
+    }
+
+    private func stopOwnershipGuardTimer() {
+        ownershipGuardTimer?.invalidate()
+        ownershipGuardTimer = nil
+    }
+
+    private func cancelScheduledReasserts() {
+        for item in scheduledReassertWorkItems {
+            item.cancel()
+        }
+        scheduledReassertWorkItems.removeAll()
     }
 
     private func fetchArtworkIfNeeded(url: URL) {
@@ -265,6 +529,10 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
     }
 
     private func applyArtworkToNowPlaying(_ image: UIImage) {
+        if let state = authoritativeState, state.enabled {
+            writeNowPlayingInfo(from: state)
+            return
+        }
         var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -312,16 +580,7 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         let senderWebView = message.webView
 
         Task { @MainActor in
-            if let senderWebView {
-                self.onWebViewMediaStateChanged?(senderWebView, isPlaying)
-                if isPlaying {
-                    self.activeWebView = senderWebView
-                    self.activeWebViewID = ObjectIdentifier(senderWebView)
-                    self.ensureTrackSwitchCommandsEnabled()
-                }
-            }
-
-            self.latestMedia = ActiveMediaTelemetry(
+            let telemetry = ActiveMediaTelemetry(
                 title: title,
                 artist: artist,
                 artworkURL: URL(string: artworkURLString),
@@ -331,6 +590,17 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
                 playbackRate: playbackRate,
                 sourceURL: URL(string: sourceURLString)
             )
+            self.latestMedia = telemetry
+
+            if let senderWebView {
+                self.onWebViewMediaStateChanged?(senderWebView, isPlaying)
+                if isPlaying {
+                    self.activeWebView = senderWebView
+                    self.activeWebViewID = ObjectIdentifier(senderWebView)
+                    self.ensureTrackSwitchCommandsEnabled()
+                }
+                self.onWebViewMediaTelemetry?(senderWebView, telemetry)
+            }
         }
     }
 }

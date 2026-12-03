@@ -287,6 +287,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             player.isPlaying = targetPlaying
             player.embedError = nil
             controlYouTubeAccountWebView(play: targetPlaying)
+            syncNativeNowPlaying(force: true)
             return
         }
         if let cur = currentTrack, cur.isPlayable {
@@ -295,6 +296,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             player.embedError = nil
             optimisticExpectedTrackId = cur.id
             optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
+            syncNativeNowPlaying(force: true)
             syncCurrentLibraryIfNeeded()
             if targetPlaying {
                 // On cold start, always send playTrackById(cur.id, queue, cur) rather than bare play()
@@ -361,8 +363,9 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
     }
 
-    /// Publishes current Sink track metadata & playback state to `MPNowPlayingInfoCenter` (without
-    /// calling `AVAudioSession.setActive(true)`) so iOS Lock Screen always stays anchored to Sink.
+    /// Publishes current Sink track metadata & playback state to `MPNowPlayingInfoCenter` and
+    /// claims host-process `AVAudioSession` + silent PCM anchor ownership while playing so iOS
+    /// Lock Screen always stays anchored to Sink (preempting Yandex Music or other prior apps).
     func syncNativeNowPlaying(force: Bool = false) {
         guard let track = currentTrack else { return }
         nowPlayingBridge.updateSinkNowPlaying(

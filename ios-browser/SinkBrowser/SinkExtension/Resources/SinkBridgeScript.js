@@ -451,13 +451,29 @@
       armMediaGuardForTrackSwitch();
       if (window.__sinkApp) {
         const ok = window.__sinkApp.nextTrack();
+        if (ok) {
+          window.setTimeout(kickEmbeddedIframePlay, 260);
+          window.setTimeout(kickEmbeddedIframePlay, 750);
+        }
         scheduleEmit(40);
         return ok;
       }
       if (document.querySelector('[aria-label="Следующий"]')) {
-        return clickSelector('[aria-label="Следующий"]');
+        const ok = clickSelector('[aria-label="Следующий"]');
+        if (ok) {
+          window.setTimeout(kickEmbeddedIframePlay, 260);
+          window.setTimeout(kickEmbeddedIframePlay, 750);
+        }
+        return ok;
       }
-      return runOrQueue((app) => app.nextTrack());
+      return runOrQueue((app) => {
+        const ok = app.nextTrack();
+        if (ok) {
+          window.setTimeout(kickEmbeddedIframePlay, 260);
+          window.setTimeout(kickEmbeddedIframePlay, 750);
+        }
+        return ok;
+      });
     },
 
     prevTrack: () => {
@@ -465,13 +481,29 @@
       armMediaGuardForTrackSwitch();
       if (window.__sinkApp) {
         const ok = window.__sinkApp.prevTrack();
+        if (ok) {
+          window.setTimeout(kickEmbeddedIframePlay, 260);
+          window.setTimeout(kickEmbeddedIframePlay, 750);
+        }
         scheduleEmit(40);
         return ok;
       }
       if (document.querySelector('[aria-label="Предыдущий"]')) {
-        return clickSelector('[aria-label="Предыдущий"]');
+        const ok = clickSelector('[aria-label="Предыдущий"]');
+        if (ok) {
+          window.setTimeout(kickEmbeddedIframePlay, 260);
+          window.setTimeout(kickEmbeddedIframePlay, 750);
+        }
+        return ok;
       }
-      return runOrQueue((app) => app.prevTrack());
+      return runOrQueue((app) => {
+        const ok = app.prevTrack();
+        if (ok) {
+          window.setTimeout(kickEmbeddedIframePlay, 260);
+          window.setTimeout(kickEmbeddedIframePlay, 750);
+        }
+        return ok;
+      });
     },
 
     toggleShuffle: () => {

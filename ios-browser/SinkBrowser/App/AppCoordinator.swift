@@ -48,8 +48,14 @@ final class AppCoordinator: ObservableObject {
     @Published var toastMessage: String?
     @Published var jsAlertRequest: JSAlertRequest?
 
+    private enum LastMediaSource: Equatable {
+        case sink
+        case browserTab(ObjectIdentifier)
+    }
+
     private var cancellables: Set<AnyCancellable> = []
     private var toastDismissTask: Task<Void, Never>?
+    private var lastActiveMediaSource: LastMediaSource = .sink
 
     init() {
         // Start embedded on-device loopback server FIRST (http://127.0.0.1:17821) so Sink SPA + API
@@ -114,6 +120,38 @@ final class AppCoordinator: ObservableObject {
     private func wireObservers() {
         nowPlayingBridge.onWebViewMediaStateChanged = { [weak self] webView, isPlaying in
             self?.tabManager.updateMediaIndicator(for: webView, isPlaying: isPlaying)
+        }
+
+        nowPlayingBridge.onWebViewMediaTelemetry = { [weak self] senderWebView, telemetry in
+            guard let self else { return }
+            let isSinkOrigin = (senderWebView === self.sinkExtension.sinkWebView)
+                || (senderWebView === self.sinkExtension.youtubeAccountWebView)
+            if isSinkOrigin {
+                if telemetry.isPlaying {
+                    self.lastActiveMediaSource = .sink
+                    self.sinkExtension.syncNativeNowPlaying(force: false)
+                    self.nowPlayingBridge.scheduleOwnershipReasserts(delaysMs: [140])
+                }
+                return
+            }
+
+            let sinkActive = self.sinkExtension.player.isPlaying || self.sinkExtension.isPlayingViaYouTubeAccount
+            guard !sinkActive else { return }
+
+            let senderID = ObjectIdentifier(senderWebView)
+            if telemetry.isPlaying {
+                self.lastActiveMediaSource = .browserTab(senderID)
+                self.nowPlayingBridge.updateBrowserTabNowPlaying(
+                    telemetry: telemetry,
+                    enabled: self.settings.lockScreenNowPlayingEnabled
+                )
+            } else if self.lastActiveMediaSource == .browserTab(senderID),
+                      UIApplication.shared.applicationState == .active {
+                self.nowPlayingBridge.updateBrowserTabNowPlaying(
+                    telemetry: telemetry,
+                    enabled: self.settings.lockScreenNowPlayingEnabled
+                )
+            }
         }
 
         // Route Lock Screen / Control Center / AirPods remote commands reliably to Sink (or an
@@ -192,6 +230,9 @@ final class AppCoordinator: ObservableObject {
                 settings: self.settings,
                 webViews: self.allWebViewsIncludingSink
             )
+            if shouldResume && (self.sinkExtension.player.isPlaying || self.sinkExtension.isPlayingViaYouTubeAccount) {
+                self.sinkExtension.syncNativeNowPlaying(force: true)
+            }
         }
 
         // Hook UIKit lifecycle notifications directly (synchronous, ahead of SwiftUI's delayed
@@ -200,10 +241,15 @@ final class AppCoordinator: ObservableObject {
         nc.publisher(for: UIApplication.willResignActiveNotification)
             .sink { [weak self] _ in
                 guard let self else { return }
+                let hasActiveMedia = self.isAnyMediaActivelyPlaying
+                self.nowPlayingBridge.reassertNowPlayingOwnershipForBackground(
+                    isAnyMediaPlaying: hasActiveMedia,
+                    isSinkQueueActive: self.sinkExtension.hasActiveTrack
+                )
                 self.mediaEngine.handleWillResignActive(
                     settings: self.settings,
                     webViews: self.allWebViewsIncludingSink,
-                    hasActiveMedia: self.isAnyMediaActivelyPlaying
+                    hasActiveMedia: hasActiveMedia
                 )
             }
             .store(in: &cancellables)
@@ -211,11 +257,16 @@ final class AppCoordinator: ObservableObject {
         nc.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in
                 guard let self else { return }
+                let hasActiveMedia = self.isAnyMediaActivelyPlaying
                 self.sinkExtension.handleAppDidEnterBackgroundForImport()
+                self.nowPlayingBridge.reassertNowPlayingOwnershipForBackground(
+                    isAnyMediaPlaying: hasActiveMedia,
+                    isSinkQueueActive: self.sinkExtension.hasActiveTrack
+                )
                 self.mediaEngine.handleDidEnterBackground(
                     settings: self.settings,
                     webViews: self.allWebViewsIncludingSink,
-                    hasActiveMedia: self.isAnyMediaActivelyPlaying
+                    hasActiveMedia: hasActiveMedia
                 )
             }
             .store(in: &cancellables)
@@ -223,10 +274,15 @@ final class AppCoordinator: ObservableObject {
         nc.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
             .sink { [weak self] _ in
                 guard let self else { return }
+                let hasActiveMedia = self.isAnyMediaActivelyPlaying
+                self.nowPlayingBridge.reassertNowPlayingOwnershipForBackground(
+                    isAnyMediaPlaying: hasActiveMedia,
+                    isSinkQueueActive: self.sinkExtension.hasActiveTrack
+                )
                 self.mediaEngine.handleProtectedDataWillLock(
                     settings: self.settings,
                     webViews: self.allWebViewsIncludingSink,
-                    hasActiveMedia: self.isAnyMediaActivelyPlaying
+                    hasActiveMedia: hasActiveMedia
                 )
             }
             .store(in: &cancellables)
@@ -278,43 +334,46 @@ final class AppCoordinator: ObservableObject {
         return nil
     }
 
+    private func browserTabWebView(for id: ObjectIdentifier) -> WKWebView? {
+        tabManager.allActiveWebViews.first(where: { ObjectIdentifier($0) == id })
+    }
+
     private func routeRemoteCommand(_ command: String) {
         if UIApplication.shared.applicationState != .active {
             mediaEngine.extendBackgroundGuardForRemoteAction(durationSeconds: 12.0)
-            if command != "pause" {
-                AudioSessionManager.shared.ensurePlaybackCategoryActiveForBackground()
-            }
+        }
+        if command != "pause" {
+            let shouldForce = (command == "next" || command == "prev" || command == "play")
+            AudioSessionManager.shared.claimPlaybackOwnership(forceReactivate: shouldForce)
         }
 
-        // If a regular browser tab is actively playing media AND Sink is not playing,
-        // route remote controls to that browser tab instead of hijacking it with Sink.
+        // 1. If Sink is actively playing, always route remote controls to Sink.
         let sinkActive = sinkExtension.player.isPlaying || sinkExtension.isPlayingViaYouTubeAccount
-        if !sinkActive, let browserWV = activePlayingBrowserTabWebView {
-            let call: String
-            switch command {
-            case "next": call = "nextTrack()"
-            case "prev": call = "prevTrack()"
-            case "play": call = "userPlay()"
-            case "pause": call = "userPause()"
-            case "toggle": call = "userTogglePlay()"
-            default: return
-            }
-            let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.\(call);"
-            browserWV.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+        if sinkActive {
+            lastActiveMediaSource = .sink
+            dispatchRemoteCommandToSink(command)
             return
         }
 
-        // Otherwise, if Sink has an active track or playable library, always route to Sink
+        // 2. If a regular browser tab is actively playing media (e.g. YouTube tab), route to it.
+        if let browserWV = activePlayingBrowserTabWebView {
+            lastActiveMediaSource = .browserTab(ObjectIdentifier(browserWV))
+            dispatchRemoteCommand(command, to: browserWV)
+            return
+        }
+
+        // 3. If paused, honor the most recently active open browser tab if that was what the user was playing.
+        if case .browserTab(let tabWebViewID) = lastActiveMediaSource,
+           let browserWV = browserTabWebView(for: tabWebViewID) {
+            dispatchRemoteCommand(command, to: browserWV)
+            return
+        }
+
+        // 4. Otherwise, if Sink has an active track or playable library, always route to Sink
         // so Lock Screen Next/Prev never falls through to Yandex Music or another app.
         if sinkExtension.hasActiveTrack || !sinkExtension.library.tracks.isEmpty {
-            switch command {
-            case "next": sinkExtension.handleRemoteNextTrack()
-            case "prev": sinkExtension.handleRemotePrevTrack()
-            case "play": sinkExtension.handleRemotePlay()
-            case "pause": sinkExtension.handleRemotePause()
-            case "toggle": sinkExtension.handleRemoteTogglePlayPause()
-            default: break
-            }
+            lastActiveMediaSource = .sink
+            dispatchRemoteCommandToSink(command)
             return
         }
 
@@ -328,9 +387,40 @@ final class AppCoordinator: ObservableObject {
         }
     }
 
+    private func dispatchRemoteCommandToSink(_ command: String) {
+        switch command {
+        case "next": sinkExtension.handleRemoteNextTrack()
+        case "prev": sinkExtension.handleRemotePrevTrack()
+        case "play": sinkExtension.handleRemotePlay()
+        case "pause": sinkExtension.handleRemotePause()
+        case "toggle": sinkExtension.handleRemoteTogglePlayPause()
+        default: break
+        }
+    }
+
+    private func dispatchRemoteCommand(_ command: String, to browserWV: WKWebView) {
+        let call: String
+        switch command {
+        case "next": call = "nextTrack()"
+        case "prev": call = "prevTrack()"
+        case "play": call = "userPlay()"
+        case "pause": call = "userPause()"
+        case "toggle": call = "userTogglePlay()"
+        default: return
+        }
+        let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.\(call);"
+        browserWV.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+    }
+
     private func routeRemoteSeek(to seconds: Double) {
         let sinkActive = sinkExtension.player.isPlaying || sinkExtension.isPlayingViaYouTubeAccount
         if !sinkActive, let browserWV = activePlayingBrowserTabWebView {
+            let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.userSeek(\(seconds));"
+            browserWV.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+            return
+        }
+        if !sinkActive, case .browserTab(let tabWebViewID) = lastActiveMediaSource,
+           let browserWV = browserTabWebView(for: tabWebViewID) {
             let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.userSeek(\(seconds));"
             browserWV.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
             return

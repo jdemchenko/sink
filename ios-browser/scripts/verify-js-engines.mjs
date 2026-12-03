@@ -2091,6 +2091,130 @@ try {
       false,
       'Signed-in 18+ account WebView must not pre-suppress its own remoteCommand'
     )
+
+    // -------------------------------------------------------------------------
+    // 14. HDRezka / streaming pre-roll VAST neutralization (domain-agnostic
+    //     XHR/fetch/DOMParser, jQuery XHR /ajax/get_cdn_series, CDNPlayer/sof.tv,
+    //     PlayerJS <pjsdiv> Skip button, and Settings toggle OFF pass-through)
+    // -------------------------------------------------------------------------
+    const rezkaV2Page = await context.newPage()
+    const fakeVastXml =
+      '<?xml version="1.0"?><VAST version="3.0"><Ad id="1"><InLine><Creatives><Creative><Linear><MediaFiles><MediaFile>https://random-ad-cdn-999.xyz/ad.mp4</MediaFile></MediaFiles></Linear></Creative></Creatives></InLine></Ad></VAST>'
+    const fakeCdnAjaxJson = JSON.stringify({
+      success: true,
+      url: '[720p]https://stream.voidboost.cc/movie.m3u8',
+      preroll: 'https://random-ad-cdn-999.xyz/p/123',
+      vast_url: 'https://random-ad-cdn-999.xyz/xml',
+      vast_replace: 'https://random-ad-cdn-999.xyz/rep',
+      is_ads: true,
+    })
+
+    await rezkaV2Page.route('https://hdrezka.film/**', (route) => {
+      const url = route.request().url()
+      if (url.includes('/ajax/get_cdn_series/')) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: fakeCdnAjaxJson })
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><html><body><div id="cdnplayer"><pjsdiv id="skipPjs">Пропустить рекламу</pjsdiv></div></body></html>',
+      })
+    })
+    await rezkaV2Page.route('https://random-rotating-domain-xyz91.top/**', (route) => {
+      return route.fulfill({ status: 200, contentType: 'application/xml', body: fakeVastXml })
+    })
+    await rezkaV2Page.addInitScript(() => {
+      window.__sinkAdBlockerInitialEnabled = true
+      window.__sinkAdBlockerBlockPopups = true
+    })
+    await rezkaV2Page.addInitScript({ content: adBlockerScript })
+    await rezkaV2Page.goto('https://hdrezka.film/films/test-movie.html', { waitUntil: 'domcontentloaded' })
+
+    const rezkaV2Audit = await rezkaV2Page.evaluate(async (rawVast) => {
+      // 1. Rotating unknown domain returning VAST XML over fetch must be neutralized
+      const fetchResp = await fetch('https://random-rotating-domain-xyz91.top/p/8812')
+      const fetchText = await fetchResp.text()
+
+      // 2. Rotating unknown domain returning VAST XML over XHR must be neutralized
+      const xhrVastText = await new Promise((resolve) => {
+        const x = new XMLHttpRequest()
+        x.open('GET', 'https://random-rotating-domain-xyz91.top/p/8813')
+        x.onload = () => resolve(x.responseText)
+        x.send()
+      })
+
+      // 3. HDRezka jQuery XHR /ajax/get_cdn_series/ must strip preroll/vast_url/vast_replace & keep movie url
+      const ajaxJson = await new Promise((resolve) => {
+        const x = new XMLHttpRequest()
+        x.open('POST', 'https://hdrezka.film/ajax/get_cdn_series/')
+        x.onload = () => resolve(JSON.parse(x.responseText))
+        x.send()
+      })
+
+      // 4. DOMParser.parseFromString on VAST XML must return empty <VAST>
+      const parsedOn = new DOMParser().parseFromString(rawVast, 'application/xml')
+      const domAdCountOn = parsedOn.querySelectorAll('Ad').length
+
+      // 5. CDNPlayer + sof.tv.initCDNMoviesEvents strip all vast*/preroll* keys while preserving file
+      let capturedCdnCfg = null
+      window.CDNPlayer = function (cfg) {
+        capturedCdnCfg = cfg
+      }
+      new window.CDNPlayer({
+        id: 'cdnplayer',
+        file: 'https://stream.voidboost.cc/movie.m3u8',
+        preroll: 'https://x.test/p',
+        vast_replace: 'https://x.test/r',
+        vast_skip: 5,
+      })
+      const cdnCfgOn = capturedCdnCfg
+
+      // 6. PlayerJS <pjsdiv> "Пропустить рекламу" button is auto-clicked
+      let skipClicked = false
+      const skipEl = document.getElementById('skipPjs')
+      skipEl.addEventListener('click', () => {
+        skipClicked = true
+      })
+      await new Promise((r) => setTimeout(r, 320))
+
+      // 7. Turning Settings toggle OFF restores pass-through
+      window.__sinkAdBlocker.setEnabled(false, false)
+      const parsedOff = new DOMParser().parseFromString(rawVast, 'application/xml')
+      const domAdCountOff = parsedOff.querySelectorAll('Ad').length
+      new window.CDNPlayer({
+        id: 'cdnplayer',
+        file: 'https://stream.voidboost.cc/movie.m3u8',
+        preroll: 'https://x.test/p',
+      })
+      const capturedCdnCfgOff = capturedCdnCfg
+
+      return {
+        fetchHasAd: /<Ad[\s>]/i.test(fetchText),
+        xhrHasAd: /<Ad[\s>]/i.test(xhrVastText),
+        ajaxUrl: ajaxJson.url,
+        ajaxHasPreroll: 'preroll' in ajaxJson || 'vast_url' in ajaxJson || 'vast_replace' in ajaxJson,
+        ajaxIsAds: ajaxJson.is_ads,
+        domAdCountOn,
+        cdnHasPrerollOn: Boolean(cdnCfgOn && (cdnCfgOn.preroll || cdnCfgOn.vast_replace || cdnCfgOn.vast_skip)),
+        cdnFileOn: cdnCfgOn && cdnCfgOn.file,
+        skipClicked,
+        domAdCountOff,
+        cdnHasPrerollOff: Boolean(capturedCdnCfgOff && capturedCdnCfgOff.preroll),
+      }
+    }, fakeVastXml)
+    await rezkaV2Page.close()
+
+    assert.equal(rezkaV2Audit.fetchHasAd, false, 'Rotating domain VAST XML over fetch must be neutralized')
+    assert.equal(rezkaV2Audit.xhrHasAd, false, 'Rotating domain VAST XML over XHR must be neutralized')
+    assert.equal(rezkaV2Audit.ajaxUrl, '[720p]https://stream.voidboost.cc/movie.m3u8', 'HDRezka movie stream URL must stay intact')
+    assert.equal(rezkaV2Audit.ajaxHasPreroll, false, 'HDRezka XHR /ajax/get_cdn_series must strip preroll/vast keys')
+    assert.equal(rezkaV2Audit.ajaxIsAds, false, 'HDRezka XHR is_ads must be forced false')
+    assert.equal(rezkaV2Audit.domAdCountOn, 0, 'DOMParser VAST XML must have 0 <Ad> nodes when blocker is ON')
+    assert.equal(rezkaV2Audit.cdnHasPrerollOn, false, 'CDNPlayer must strip preroll/vast_replace/vast_skip when blocker is ON')
+    assert.equal(rezkaV2Audit.cdnFileOn, 'https://stream.voidboost.cc/movie.m3u8', 'CDNPlayer must preserve movie stream file')
+    assert.equal(rezkaV2Audit.skipClicked, true, 'PlayerJS <pjsdiv> "Пропустить рекламу" button must be clicked automatically')
+    assert.equal(rezkaV2Audit.domAdCountOff, 1, 'Turning blocker OFF in Settings must restore VAST DOMParser pass-through')
+    assert.equal(rezkaV2Audit.cdnHasPrerollOff, true, 'Turning blocker OFF in Settings must restore CDNPlayer pass-through')
   } finally {
     server.close()
   }

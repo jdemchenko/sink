@@ -8,13 +8,14 @@ import WebKit
 final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
     nonisolated static let adBlockerBridgeHandlerName = "sinkAdBlockerBridge"
 
-    private static let ruleListID = "bot.grok.sink.browser.adblocker.v6"
+    private static let ruleListID = "bot.grok.sink.browser.adblocker.v7"
     private static let legacyRuleListIDs = [
         "bot.grok.sink.browser.trackers.v1",
         "bot.grok.sink.browser.trackers.v2",
         "bot.grok.sink.browser.trackers.v3",
         "bot.grok.sink.browser.adblocker.v4",
         "bot.grok.sink.browser.adblocker.v5",
+        "bot.grok.sink.browser.adblocker.v6",
     ]
 
     private(set) var compiledRuleList: WKContentRuleList?
@@ -167,6 +168,25 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
         "adskeeper.co.uk",
         "clickstar.me",
         "dao.ad",
+        "admixer.net",
+        "franecki.net",
+        "al-ad.com",
+        "al-ad.net",
+        "bidgear.com",
+        "rtbsystem.com",
+        "adspyglass.com",
+        "trafficstars.com",
+        "exdynsrv.com",
+        "realsrv.com",
+        "tsyndicate.com",
+        "onclickmax.com",
+        "onclickperformance.com",
+        "onclkds.com",
+        "propush.me",
+        "moevideo.biz",
+        "moevideo.net",
+        "viqeo.tv",
+        "nativeroll.tv",
     ]
 
     // MARK: - WKScriptMessageHandler
@@ -319,8 +339,47 @@ final class ContentBlockerManager: NSObject, WKScriptMessageHandler {
       },
       {
         "trigger": {
-          "url-filter": "^https?://[^/]+/.*(vast|vpaid|preroll|midroll|postroll)([/?&#._-]|$)",
-          "if-domain": ["*hdrezka.film", "*hdrezka.ag", "*hdrezka.me", "*hdrezka.co", "*hdrezka.cm", "*hdrezka.tv", "*hdrezka.sh", "*hdrezka.ac", "*hdrezka.website", "*rezka.ag", "*rezka.fi", "*rezka-ua.tv"]
+          "url-filter": "^https?://([^/]+\\.)?(admixer\\.net|admixer\\.co\\.kr|franecki\\.net|al-ad\\.com|al-ad\\.net|bidgear\\.com|rtbsystem\\.com|ssp\\.rambler\\.ru|moatads\\.com|doubleverify\\.com|adlooxtracking\\.com|moevideo\\.net)([/?#:]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://([^/]+\\.)?(adspyglass\\.com|trafficstars\\.com|exdynsrv\\.com|realsrv\\.com|tsyndicate\\.com|onclickmax\\.com|onclickperformance\\.com|onclkds\\.com|propush\\.me|pushub\\.net|acint\\.net|alcmpn\\.com)([/?#:]|$)",
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://yastatic\\.net/pcode/adfox/",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://[^/]+/.*(vast|vpaid|preroll|midroll|postroll|pauseroll)([/?&#._-]|$)",
+          "load-type": ["third-party"],
+          "unless-domain": ["*127.0.0.1", "*localhost", "*youtube.com", "*youtube-nocookie.com"]
+        },
+        "action": {
+          "type": "block"
+        }
+      },
+      {
+        "trigger": {
+          "url-filter": "^https?://[^/]+/.*(vast|vpaid|preroll|midroll|postroll|pauseroll)([/?&#._-]|$)",
+          "if-domain": ["*hdrezka.film", "*hdrezka.ag", "*hdrezka.me", "*hdrezka.co", "*hdrezka.cm", "*hdrezka.tv", "*hdrezka.sh", "*hdrezka.ac", "*hdrezka.website", "*rezka.ag", "*rezka.fi", "*rezka.cc", "*rezka.me", "*rezka-ua.tv", "*voidboost.tv", "*voidboost.net", "*voidboost.cc", "*alloha.tv", "*kodik.info", "*kodik.cc", "*collaps.org", "*hdvb.cc", "*ashdi.vip", "*bazon.cc", "*videocdn.tv"]
         },
         "action": {
           "type": "block"

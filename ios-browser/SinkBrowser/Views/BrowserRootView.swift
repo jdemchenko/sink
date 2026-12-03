@@ -22,7 +22,7 @@ struct BrowserRootView: View {
     }
 
     private var shouldHostSinkInBackground: Bool {
-        sink.sinkWebView != nil
+        sink.sinkWebView != nil || sink.youtubeAccountWebView != nil
     }
 
     private var isMiniPlayerShowing: Bool {
@@ -294,14 +294,16 @@ private struct SinkBackgroundHostView: UIViewRepresentable {
     }
 
     private func attach(to host: UIView) {
-        guard let wv = sink.sinkWebView, wv.superview !== host else { return }
-        wv.translatesAutoresizingMaskIntoConstraints = false
-        host.addSubview(wv)
-        NSLayoutConstraint.activate([
-            wv.topAnchor.constraint(equalTo: host.topAnchor),
-            wv.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-            wv.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            wv.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-        ])
+        let views = [sink.sinkWebView, sink.youtubeAccountWebView].compactMap { $0 }
+        for wv in views where wv.superview !== host {
+            wv.translatesAutoresizingMaskIntoConstraints = false
+            host.addSubview(wv)
+            NSLayoutConstraint.activate([
+                wv.topAnchor.constraint(equalTo: host.topAnchor),
+                wv.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+                wv.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+                wv.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            ])
+        }
     }
 }

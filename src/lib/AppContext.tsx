@@ -145,7 +145,7 @@ type AppContextValue = {
       matchNote?: string
     },
   ) => void
-  reportEmbedError: (message: string) => void
+  reportEmbedError: (message: string, opts?: { stopHere?: boolean }) => void
   clearEmbedError: () => void
   lyricsTrackId: string | null
   openLyrics: (trackId: string, opts?: { followCurrent?: boolean }) => void
@@ -839,8 +839,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
    * - never appends "similar" tracks to the queue
    * - backoff is applied by the player before calling this
    */
-  const reportEmbedError = useCallback((message: string) => {
+  const reportEmbedError = useCallback((message: string, opts?: { stopHere?: boolean }) => {
     setPlayer((prev) => {
+      if (opts?.stopHere) {
+        return {
+          ...prev,
+          isPlaying: false,
+          embedError: message,
+        }
+      }
       const failedId = prev.currentTrackId
       const failures = prev.skipFailures + 1
       const idx = failedId ? prev.queue.indexOf(failedId) : -1

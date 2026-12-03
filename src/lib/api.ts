@@ -146,10 +146,12 @@ export async function resolveEmbeddableYouTubeAlternative(params: {
   artist: string
   excludeVideoIds?: string[]
 }): Promise<{
-  youtubeVideoId: string
+  ok: boolean
+  youtubeVideoId?: string
   youtubeTitle?: string
   durationSec?: number
   artworkUrl?: string
+  ageRestricted?: boolean
 } | null> {
   try {
     const res = await fetch('/api/tracks/resolve-embed', {
@@ -164,13 +166,21 @@ export async function resolveEmbeddableYouTubeAlternative(params: {
       youtubeTitle?: string
       durationSec?: number
       artworkUrl?: string
+      ageRestricted?: boolean
     }
-    if (data.ok === false || !data.youtubeVideoId) return null
+    if (data.ok && data.youtubeVideoId) {
+      return {
+        ok: true,
+        youtubeVideoId: data.youtubeVideoId,
+        youtubeTitle: data.youtubeTitle,
+        durationSec: typeof data.durationSec === 'number' ? data.durationSec : undefined,
+        artworkUrl: data.artworkUrl,
+        ageRestricted: Boolean(data.ageRestricted),
+      }
+    }
     return {
-      youtubeVideoId: data.youtubeVideoId,
-      youtubeTitle: data.youtubeTitle,
-      durationSec: typeof data.durationSec === 'number' ? data.durationSec : undefined,
-      artworkUrl: data.artworkUrl,
+      ok: false,
+      ageRestricted: Boolean(data.ageRestricted),
     }
   } catch {
     return null

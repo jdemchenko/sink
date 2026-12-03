@@ -34,6 +34,10 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     @Published var isAppReady: Bool = false
     @Published var connectionStatus: String = "Встроенный Синк готов"
     @Published private(set) var sinkWebView: WKWebView?
+    @Published var isYouTubeSignedIn: Bool = false
+    @Published var isYouTubeSignInPresented: Bool = false
+    @Published var isPlayingViaYouTubeAccount: Bool = false
+    @Published private(set) var youtubeAccountWebView: WKWebView?
 
     var onOpenExternalURLInTab: ((URL) -> Void)?
 
@@ -53,6 +57,10 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     private var importBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var isImportPausedForBackgroundExpiry: Bool = false
     private var pendingResumeImportJobId: String?
+    private var accountPlaybackPollTask: Task<Void, Never>?
+    private var accountPlaybackTrackId: String?
+    private var accountPlaybackVideoId: String?
+    private var accountPlaybackDidStart: Bool = false
 
     private static let cachedPlayerStateKey = "sink.native.lastPlayerSnapshot.v1"
 
@@ -85,6 +93,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         super.init()
         restoreCachedPlayerSnapshot()
         hydrateLibraryFromEmbeddedStore()
+        refreshYouTubeAuthStatus()
     }
 
     private func restoreCachedPlayerSnapshot() {
@@ -273,6 +282,13 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func togglePlay() {
+        if isPlayingViaYouTubeAccount, currentTrack != nil {
+            let targetPlaying = !player.isPlaying
+            player.isPlaying = targetPlaying
+            player.embedError = nil
+            controlYouTubeAccountWebView(play: targetPlaying)
+            return
+        }
         if let cur = currentTrack, cur.isPlayable {
             let targetPlaying = !player.isPlaying
             player.isPlaying = targetPlaying
@@ -296,6 +312,12 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func play() {
+        if isPlayingViaYouTubeAccount {
+            player.isPlaying = true
+            player.embedError = nil
+            controlYouTubeAccountWebView(play: true)
+            return
+        }
         if let cur = currentTrack, cur.isPlayable {
             player.isPlaying = true
             player.embedError = nil
@@ -312,12 +334,18 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func pause() {
+        if isPlayingViaYouTubeAccount {
+            player.isPlaying = false
+            controlYouTubeAccountWebView(play: false)
+            return
+        }
         player.isPlaying = false
         optimisticPlayerGuardUntil = Date().addingTimeInterval(1.2)
         evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
     }
 
     func stopAndClearActiveTrack() {
+        stopYouTubeAccountPlayback()
         player.isPlaying = false
         player.currentTrackId = nil
         player.positionSec = 0
@@ -371,6 +399,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func nextTrack() {
+        stopYouTubeAccountPlayback()
         let resolved = resolvedPlayableQueue(for: player.currentTrackId)
         if !resolved.queue.isEmpty {
             let idx = player.currentTrackId.flatMap { resolved.queue.firstIndex(of: $0) }
@@ -405,6 +434,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func prevTrack() {
+        stopYouTubeAccountPlayback()
         let resolved = resolvedPlayableQueue(for: player.currentTrackId)
         if !resolved.queue.isEmpty {
             let idx = player.currentTrackId.flatMap { resolved.queue.firstIndex(of: $0) }
@@ -451,6 +481,12 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
 
     func retryCurrentTrack() {
         guard let track = currentTrack else { return }
+        if isYouTubeSignedIn, let vid = track.youtubeId, !vid.isEmpty,
+           (isPlayingViaYouTubeAccount || (player.embedError?.contains("18+") == true)) {
+            startSignedInYouTubePlayback(trackId: track.id, videoId: vid)
+            return
+        }
+        stopYouTubeAccountPlayback()
         clearEmbedError()
         player.isPlaying = true
         optimisticExpectedTrackId = track.id
@@ -463,6 +499,10 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     func seek(to seconds: Double) {
         let clamped = max(0, seconds)
         player.positionSec = clamped
+        if isPlayingViaYouTubeAccount {
+            seekYouTubeAccountWebView(to: clamped)
+            return
+        }
         evalSink("window.__sinkExtension && window.__sinkExtension.seekTo(\(clamped));")
     }
 
@@ -485,6 +525,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     private func startShuffledQueue(orderedPlayableIds: [String]) {
+        stopYouTubeAccountPlayback()
         guard !orderedPlayableIds.isEmpty else { return }
         var shuffledIds = orderedPlayableIds.shuffled()
         // If there are multiple tracks and we happened to land on the exact track already playing,
@@ -515,6 +556,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     private func playTrack(_ track: SinkTrack, queueIds rawQueue: [String]) {
+        stopYouTubeAccountPlayback()
         let playableQueue = dedupePlayableIds(rawQueue)
         let queue: [String]
         if playableQueue.isEmpty {
@@ -543,6 +585,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     }
 
     func playTrackFromQueue(_ track: SinkTrack) {
+        stopYouTubeAccountPlayback()
         guard track.isPlayable else { return }
         let ordered = player.orderedQueue.isEmpty ? player.queue : player.orderedQueue
         let queueIds = ordered.isEmpty ? [track.id] : ordered
@@ -890,6 +933,250 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         return json
     }
 
+    // MARK: - In-Player YouTube Account Sign-In & First-Party 18+ Playback
+
+    func refreshYouTubeAuthStatus(completion: ((Bool) -> Void)? = nil) {
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+            let signedIn = Self.hasSignedInYouTubeCookies(cookies)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isYouTubeSignedIn = signedIn
+                self.pushYouTubeAuthStateToJS()
+                completion?(signedIn)
+            }
+        }
+    }
+
+    nonisolated static func hasSignedInYouTubeCookies(_ cookies: [HTTPCookie]) -> Bool {
+        let now = Date()
+        for cookie in cookies {
+            if let exp = cookie.expiresDate, exp <= now { continue }
+            let domain = cookie.domain.lowercased()
+            let isYouTubeOrGoogle =
+                domain.contains("youtube.com") ||
+                domain.contains("google.com")
+            guard isYouTubeOrGoogle else { continue }
+            let name = cookie.name
+            if name == "SAPISID" || name == "__Secure-3PAPISID" || name == "__Secure-1PAPISID" {
+                if !cookie.value.isEmpty { return true }
+            }
+            if name == "LOGIN_INFO" && cookie.value.count > 20 && !cookie.value.hasPrefix("AFmmF2swRQIhAL") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func pushYouTubeAuthStateToJS() {
+        let flag = isYouTubeSignedIn ? "true" : "false"
+        evalSink("window.__sinkExtension && window.__sinkExtension.setYouTubeAccountSignedIn(\(flag));")
+    }
+
+    func openYouTubeSignIn() {
+        isYouTubeSignInPresented = true
+    }
+
+    func handleYouTubeSignInCompleted() {
+        isYouTubeSignInPresented = false
+        refreshYouTubeAuthStatus { [weak self] signedIn in
+            guard let self, signedIn else { return }
+            if let track = self.currentTrack, let vid = track.youtubeId, !vid.isEmpty {
+                // Immediately play the blocked/18+ track via the signed-in in-app YouTube player.
+                let hasError = !(self.player.embedError ?? "").isEmpty
+                if hasError || !self.player.isPlaying {
+                    self.startSignedInYouTubePlayback(trackId: track.id, videoId: vid)
+                }
+            }
+        }
+    }
+
+    func signOutOfYouTube() {
+        stopYouTubeAccountPlayback()
+        let cookieStore = WKWebsiteDataStore.default().httpCookieStore
+        cookieStore.getAllCookies { [weak self] cookies in
+            let group = DispatchGroup()
+            for cookie in cookies {
+                let d = cookie.domain.lowercased()
+                if d.contains("youtube.com") || d.contains("google.com") {
+                    group.enter()
+                    cookieStore.delete(cookie) {
+                        group.leave()
+                    }
+                }
+            }
+            group.notify(queue: .main) {
+                Task { @MainActor [weak self] in
+                    self?.isYouTubeSignedIn = false
+                    self?.pushYouTubeAuthStateToJS()
+                }
+            }
+        }
+    }
+
+    /// Plays an age-restricted (18+) or embed-blocked video inside the app using a first-party
+    /// `m.youtube.com/watch?v=...` WebView backed by `WKWebsiteDataStore.default()` (where the
+    /// user's signed-in YouTube cookies live without third-party iframe ITP partitioning).
+    func startSignedInYouTubePlayback(trackId: String, videoId: String) {
+        guard isYouTubeSignedIn else {
+            player.embedError = "Трек 18+ — войдите в аккаунт YouTube прямо в плеере, чтобы слушать внутри приложения"
+            player.isPlaying = false
+            return
+        }
+        guard let url = URL(string: "https://m.youtube.com/watch?v=\(videoId)&playsinline=1") else { return }
+
+        // Pause the regular SPA iframe so two audio streams never overlap.
+        evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
+
+        let wv: WKWebView
+        if let existing = youtubeAccountWebView {
+            wv = existing
+        } else {
+            wv = factory.makeBrowserWebView(
+                isPrivate: false,
+                isDesktopMode: false,
+                settings: settings
+            )
+            youtubeAccountWebView = wv
+        }
+
+        accountPlaybackPollTask?.cancel()
+        accountPlaybackTrackId = trackId
+        accountPlaybackVideoId = videoId
+        accountPlaybackDidStart = false
+        isPlayingViaYouTubeAccount = true
+
+        player.currentTrackId = trackId
+        player.positionSec = 0
+        player.isPlaying = true
+        player.embedError = nil
+        optimisticExpectedTrackId = trackId
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(3.5)
+        nowPlayingBridge.activeWebView = wv
+
+        wv.load(URLRequest(url: url))
+        startAccountPlaybackPolling(for: trackId, videoId: videoId)
+    }
+
+    func stopYouTubeAccountPlayback() {
+        accountPlaybackPollTask?.cancel()
+        accountPlaybackPollTask = nil
+        accountPlaybackTrackId = nil
+        accountPlaybackVideoId = nil
+        accountPlaybackDidStart = false
+        if isPlayingViaYouTubeAccount {
+            isPlayingViaYouTubeAccount = false
+            if let wv = youtubeAccountWebView {
+                wv.evaluateJavaScript(
+                    "document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();}catch(_){}});",
+                    in: nil,
+                    in: .page,
+                    completionHandler: nil
+                )
+                wv.loadHTMLString("", baseURL: nil)
+            }
+            if let sinkWV = sinkWebView {
+                nowPlayingBridge.activeWebView = sinkWV
+            }
+        }
+    }
+
+    private func controlYouTubeAccountWebView(play: Bool) {
+        guard let wv = youtubeAccountWebView else { return }
+        let js = play
+            ? "(function(){var v=document.querySelector('video');if(v){v.muted=false;v.play&&v.play().catch(function(){});}})();"
+            : "(function(){window.__sinkBrowserMediaGuard&&window.__sinkBrowserMediaGuard.markUserPause&&window.__sinkBrowserMediaGuard.markUserPause();var v=document.querySelector('video');if(v&&v.pause){v.pause();}})();"
+        wv.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func seekYouTubeAccountWebView(to seconds: Double) {
+        guard let wv = youtubeAccountWebView else { return }
+        let js = "(function(){var v=document.querySelector('video');if(v&&isFinite(v.duration)&&v.duration>0){v.currentTime=Math.max(0,Math.min(\(seconds),v.duration-0.1));}})();"
+        wv.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func startAccountPlaybackPolling(for trackId: String, videoId: String) {
+        accountPlaybackPollTask?.cancel()
+        accountPlaybackPollTask = Task { @MainActor [weak self] in
+            var polls = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, let self else { return }
+                guard self.isPlayingViaYouTubeAccount,
+                      self.accountPlaybackTrackId == trackId,
+                      let wv = self.youtubeAccountWebView
+                else { return }
+
+                polls += 1
+                let wantsPlay = self.player.isPlaying
+                let pollJS = """
+                (function() {
+                  // Auto-confirm YouTube age-verification / content-warning gate for signed-in 18+ accounts
+                  var confirmBtns = document.querySelectorAll('button, [role="button"], ytm-button-renderer button');
+                  for (var i = 0; i < confirmBtns.length; i++) {
+                    var b = confirmBtns[i];
+                    var txt = (b.textContent || b.getAttribute('aria-label') || '').trim().toLowerCase();
+                    if (txt && (txt.indexOf('i understand') !== -1 || txt.indexOf('wish to proceed') !== -1 || txt === 'подтвердить' || txt === 'продолжить' || txt.indexOf('я понимаю') !== -1)) {
+                      try { b.click(); } catch (_) {}
+                    }
+                  }
+                  var v = document.querySelector('video');
+                  if (!v) return { found: false };
+                  if (\(wantsPlay ? "true" : "false") && v.paused && !v.ended) {
+                    try { v.muted = false; } catch (_) {}
+                    try { v.play().catch(function(){}); } catch (_) {}
+                    var bigPlay = document.querySelector('.ytp-large-play-button, .player-control-play-pause-icon, button[aria-label*="Play" i], button[aria-label*="Воспроизвести" i]');
+                    if (bigPlay && !v.currentTime) { try { bigPlay.click(); } catch (_) {} }
+                  }
+                  return {
+                    found: true,
+                    currentTime: Number(v.currentTime) || 0,
+                    duration: isFinite(v.duration) ? Number(v.duration) : 0,
+                    paused: Boolean(v.paused),
+                    ended: Boolean(v.ended)
+                  };
+                })();
+                """
+
+                wv.evaluateJavaScript(pollJS, in: nil, in: .page) { [weak self] result in
+                    Task { @MainActor [weak self] in
+                        guard let self,
+                              self.isPlayingViaYouTubeAccount,
+                              self.accountPlaybackTrackId == trackId,
+                              case .success(let value) = result,
+                              let dict = value as? [String: Any],
+                              (dict["found"] as? Bool) == true
+                        else { return }
+
+                        let currentTime = dict["currentTime"] as? Double ?? 0
+                        let duration = dict["duration"] as? Double ?? 0
+                        let paused = dict["paused"] as? Bool ?? true
+                        let ended = dict["ended"] as? Bool ?? false
+
+                        if !paused && currentTime > 0.2 {
+                            self.accountPlaybackDidStart = true
+                        }
+                        self.player.positionSec = currentTime
+                        if duration > 0, var t = self.library.tracks[trackId], t.durationSec <= 0 {
+                            t.durationSec = duration.rounded()
+                            var updatedTracks = self.library.tracks
+                            updatedTracks[trackId] = t
+                            self.library = SinkLibraryState(
+                                playlists: self.library.playlists,
+                                tracks: updatedTracks
+                            )
+                        }
+                        if ended && self.accountPlaybackDidStart {
+                            self.nextTrack()
+                        } else if self.accountPlaybackDidStart && paused != !self.player.isPlaying && polls > 4 {
+                            // Sync external Lock Screen / Control Center pause or resume back to SwiftUI
+                            self.player.isPlaying = !paused
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // MARK: - WKScriptMessageHandler
     nonisolated func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "sinkExtensionBridge",
@@ -903,8 +1190,21 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 self.isWebViewPageReady = true
                 self.isAppReady = true
                 self.fallbackFlushTask?.cancel()
+                self.pushYouTubeAuthStateToJS()
                 self.syncCurrentLibraryIfNeeded()
                 self.flushPendingCommands()
+            }
+            return
+        }
+
+        if msgType == "requestYouTubeAccountPlayback" {
+            let trackId = (dict["trackId"] as? String) ?? ""
+            let videoId = (dict["videoId"] as? String) ?? ""
+            guard !trackId.isEmpty, !videoId.isEmpty else { return }
+            Task { @MainActor in
+                if self.isYouTubeSignedIn {
+                    self.startSignedInYouTubePlayback(trackId: trackId, videoId: videoId)
+                }
             }
             return
         }
@@ -937,6 +1237,11 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 }
             }
             if let p = parsed.player {
+                // While playing a 18+/restricted track directly via the signed-in first-party
+                // YouTube account WebView, never let the paused SPA iframe overwrite player state.
+                if self.isPlayingViaYouTubeAccount {
+                    return
+                }
                 // Never let a pre-ready DOMContentLoaded snapshot or an in-flight snapshot
                 // clobber an active optimistic play/skip tap before queued commands commit.
                 let isPreReadyClobber = (parsed.appReady != true && (self.player.isPlaying || self.player.currentTrackId != nil))

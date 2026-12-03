@@ -72,6 +72,8 @@ enum SinkSourceFetchers {
         let durationMs: Int?
         let playableInEmbed: Bool
         let playabilityStatus: String?
+        let isAgeRestricted: Bool
+        let reason: String?
     }
 
     struct YouTubeEmbedAlternative: Sendable {
@@ -544,7 +546,20 @@ enum SinkSourceFetchers {
         let details = json["videoDetails"] as? [String: Any]
         let playability = json["playabilityStatus"] as? [String: Any]
         let status = (playability?["status"] as? String)?.uppercased()
+        let reason = (playability?["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicitPlayableInEmbed = playability?["playableInEmbed"] as? Bool
+
+        let lowerReason = (reason ?? "").lowercased()
+        let isAgeRestricted =
+            status == "LOGIN_REQUIRED" ||
+            status == "AGE_CHECK_REQUIRED" ||
+            status == "CONTENT_CHECK_REQUIRED" ||
+            lowerReason.contains("age") ||
+            lowerReason.contains("sign in") ||
+            lowerReason.contains("confirm your age") ||
+            lowerReason.contains("18") ||
+            lowerReason.contains("возраст") ||
+            lowerReason.contains("войдите")
 
         let statusAllowsPlay = (status == nil || status == "OK")
         let playableInEmbed: Bool
@@ -564,7 +579,9 @@ enum SinkSourceFetchers {
             author: (rawAuthor?.isEmpty == false) ? rawAuthor : nil,
             durationMs: lengthSec > 0 ? lengthSec * 1000 : nil,
             playableInEmbed: playableInEmbed,
-            playabilityStatus: status
+            playabilityStatus: status,
+            isAgeRestricted: isAgeRestricted,
+            reason: (reason?.isEmpty == false) ? reason : nil
         )
     }
 

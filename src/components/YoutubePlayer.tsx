@@ -311,7 +311,22 @@ export function YoutubePlayer() {
           resolvingAltForTrackRef.current = null
         }
         if (!mountedRef.current || trackIdRef.current !== curTrackId) return
-        if (alt && alt.youtubeVideoId && !failedSet!.has(alt.youtubeVideoId)) {
+        const isAgeRestricted = Boolean(alt?.ageRestricted)
+        // If user is signed into YouTube in-app and this video is 18+ / age-restricted,
+        // play the original video directly through the signed-in first-party in-app YouTube player!
+        const sinkExt = (window as unknown as Record<string, any>).__sinkExtension
+        if (isAgeRestricted && sinkExt?.requestYouTubeAccountPlayback) {
+          const handledBySignedInAccount = Boolean(
+            sinkExt.requestYouTubeAccountPlayback(curTrackId, failedVideoId, true),
+          )
+          if (handledBySignedInAccount) {
+            clearFailureTimer()
+            clearBotWallTimer()
+            destroyPlayerInstance()
+            return
+          }
+        }
+        if (alt && alt.ok && alt.youtubeVideoId && !failedSet!.has(alt.youtubeVideoId)) {
           embedHostRef.current = PRIMARY_EMBED_HOST
           fallbackAttemptedVideoRef.current = null
           destroyPlayerInstance()
@@ -322,6 +337,26 @@ export function YoutubePlayer() {
             artworkUrl: alt.artworkUrl,
             matchNote: 'Встраиваемая версия на YouTube',
           })
+          return
+        }
+        // If no embeddable alternative exists, still let a signed-in in-app YouTube account
+        // play the video directly before giving up.
+        if (sinkExt?.requestYouTubeAccountPlayback) {
+          const handledBySignedInAccount = Boolean(
+            sinkExt.requestYouTubeAccountPlayback(curTrackId, failedVideoId, isAgeRestricted),
+          )
+          if (handledBySignedInAccount) {
+            clearFailureTimer()
+            clearBotWallTimer()
+            destroyPlayerInstance()
+            return
+          }
+        }
+        if (isAgeRestricted) {
+          reportEmbedErrorRef.current(
+            'Трек 18+ — войдите в аккаунт YouTube прямо в плеере, чтобы слушать внутри приложения',
+            { stopHere: true },
+          )
           return
         }
         handleEmbedFail()
@@ -480,7 +515,9 @@ export function YoutubePlayer() {
                 code === 101 || code === 150 || code === 152 || code === 153 || code === 100 || code === 2 || code === 5
               // Step 1: Automatic in-app embed host fallback (youtube.com <-> youtube-nocookie.com)
               // before trying an alternative video — never forces leaving the app for YouTube.
-              if (curVid && fallbackAttemptedVideoRef.current !== curVid && isEmbedRecoverable) {
+              // Skip youtube-nocookie.com when user is signed into YouTube in-app since nocookie strips auth cookies.
+              const signedInYT = Boolean((window as unknown as Record<string, any>).__sinkYouTubeAccountSignedIn)
+              if (!signedInYT && curVid && fallbackAttemptedVideoRef.current !== curVid && isEmbedRecoverable) {
                 fallbackAttemptedVideoRef.current = curVid
                 embedHostRef.current =
                   embedHostRef.current === PRIMARY_EMBED_HOST

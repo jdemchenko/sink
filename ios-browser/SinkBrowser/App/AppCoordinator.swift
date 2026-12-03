@@ -206,6 +206,9 @@ final class AppCoordinator: ObservableObject {
         if let sinkWV = sinkExtension.sinkWebView {
             views.append(sinkWV)
         }
+        if let ytAccountWV = sinkExtension.youtubeAccountWebView {
+            views.append(ytAccountWV)
+        }
         return views
     }
 

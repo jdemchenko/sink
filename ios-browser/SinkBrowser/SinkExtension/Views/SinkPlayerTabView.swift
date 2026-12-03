@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 
 struct SinkPlayerTabView: View {
     @ObservedObject var sink: SinkExtensionController
@@ -237,6 +238,9 @@ struct SinkPlayerTabView: View {
                     }
                 }
 
+                // In-player YouTube account status & sign-in for 18+ / age-restricted tracks
+                youtubeAccountPill
+
                 if backgroundAudioEnabled {
                     Button(action: onOpenSettings) {
                         HStack(spacing: 6) {
@@ -252,10 +256,13 @@ struct SinkPlayerTabView: View {
                         .background(SinkTheme.surfaceCard, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .padding(.top, 4)
+                    .padding(.top, 2)
                 }
             }
             .padding(.vertical, 16)
+        }
+        .onAppear {
+            sink.refreshYouTubeAuthStatus()
         }
         .onChange(of: sink.player.currentTrackId) { _ in
             isScrubbing = false
@@ -273,6 +280,17 @@ struct SinkPlayerTabView: View {
             lyricsSheetView
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $sink.isYouTubeSignInPresented) {
+            SinkYouTubeSignInSheet(
+                onSignedIn: {
+                    sink.handleYouTubeSignInCompleted()
+                },
+                onClose: {
+                    sink.isYouTubeSignInPresented = false
+                    sink.refreshYouTubeAuthStatus()
+                }
+            )
         }
     }
 
@@ -368,21 +386,89 @@ struct SinkPlayerTabView: View {
         }
     }
 
-    private func embedErrorBanner(_ message: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(SinkTheme.warning)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button("Повтор") {
-                sink.retryCurrentTrack()
+    private var youtubeAccountPill: some View {
+        Group {
+            if sink.isYouTubeSignedIn {
+                Menu {
+                    Button {
+                        sink.openYouTubeSignIn()
+                    } label: {
+                        Label("Сменить аккаунт YouTube", systemImage: "person.crop.circle.badge.checkmark")
+                    }
+                    Button(role: .destructive) {
+                        sink.signOutOfYouTube()
+                    } label: {
+                        Label("Выйти из YouTube", systemImage: "rectangle.portrait.and.arrow.right")
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.crop.circle.fill.badge.checkmark")
+                            .font(.caption)
+                            .foregroundStyle(SinkTheme.tealBright)
+                        Text(
+                            sink.isPlayingViaYouTubeAccount
+                                ? "YouTube аккаунт активен · режим 18+"
+                                : "YouTube аккаунт подключён · 18+ доступны"
+                        )
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(SinkTheme.surfaceCard, in: Capsule())
+                }
+            } else {
+                Button {
+                    sink.openYouTubeSignIn()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .font(.caption)
+                            .foregroundStyle(SinkTheme.tealBright)
+                        Text("Войти в YouTube · для треков 18+")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(SinkTheme.surfaceCard, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .font(.caption.weight(.semibold))
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+        }
+        .padding(.top, 2)
+    }
+
+    private func embedErrorBanner(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(SinkTheme.warning)
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+            }
+            HStack(spacing: 8) {
+                if !sink.isYouTubeSignedIn {
+                    Button {
+                        sink.openYouTubeSignIn()
+                    } label: {
+                        Label("Войти в YouTube", systemImage: "person.crop.circle.badge.plus")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderedProminent)
+                    .tint(SinkTheme.teal)
+                    .controlSize(.small)
+                }
+                Button("Повтор") {
+                    sink.retryCurrentTrack()
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -522,5 +608,119 @@ struct SinkPlayerTabView: View {
     private func formatTime(_ sec: Double) -> String {
         let total = max(0, Int(sec))
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+/// Native in-player YouTube Sign-In sheet sharing `WKWebsiteDataStore.default()` so 18+ /
+/// age-restricted tracks play inside Sink using the user's own signed-in YouTube account.
+private struct SinkYouTubeSignInSheet: View {
+    let onSignedIn: () -> Void
+    let onClose: () -> Void
+
+    @State private var isLoading = true
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .top) {
+                SinkYouTubeSignInWebView(
+                    isLoading: $isLoading,
+                    onSignedIn: onSignedIn
+                )
+
+                if isLoading {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(SinkTheme.tealBright)
+                }
+            }
+            .navigationTitle("Вход в YouTube")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Закрыть") {
+                        onClose()
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Готово") {
+                        onSignedIn()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+}
+
+private struct SinkYouTubeSignInWebView: UIViewRepresentable {
+    @Binding var isLoading: Bool
+    let onSignedIn: () -> Void
+
+    private static let signInURL = URL(
+        string: "https://accounts.google.com/ServiceLogin?service=youtube&passive=true&continue=https%3A%2F%2Fm.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Dm%26next%3Dhttps%253A%252F%252Fm.youtube.com%252F"
+    )!
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isLoading: $isLoading, onSignedIn: onSignedIn)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
+        config.allowsInlineMediaPlayback = true
+
+        let webView = WKWebView(frame: UIScreen.main.bounds, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.allowsBackForwardNavigationGestures = true
+        webView.load(URLRequest(url: Self.signInURL))
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        @Binding var isLoading: Bool
+        let onSignedIn: () -> Void
+        private var didCompleteSignIn = false
+
+        init(isLoading: Binding<Bool>, onSignedIn: @escaping () -> Void) {
+            _isLoading = isLoading
+            self.onSignedIn = onSignedIn
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            isLoading = true
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            isLoading = false
+            guard !didCompleteSignIn else { return }
+            let host = webView.url?.host?.lowercased() ?? ""
+            guard host == "m.youtube.com" || host == "www.youtube.com" || host == "youtube.com" else {
+                return
+            }
+            let path = webView.url?.path.lowercased() ?? ""
+            if path.contains("signin") { return }
+
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { [weak self] cookies in
+                guard let self, !self.didCompleteSignIn else { return }
+                if SinkExtensionController.hasSignedInYouTubeCookies(cookies) {
+                    DispatchQueue.main.async {
+                        guard !self.didCompleteSignIn else { return }
+                        self.didCompleteSignIn = true
+                        self.onSignedIn()
+                    }
+                }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            isLoading = false
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            isLoading = false
+        }
     }
 }

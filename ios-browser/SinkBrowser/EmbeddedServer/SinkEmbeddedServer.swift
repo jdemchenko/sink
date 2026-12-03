@@ -613,6 +613,9 @@ final class SinkEmbeddedServer: @unchecked Sendable {
             guard !title.isEmpty else {
                 return .json(["ok": false, "error": "Не указано название трека"], status: 400)
             }
+            let inspectedCurrent = !currentVideoId.isEmpty
+                ? await SinkSourceFetchers.inspectYouTubeVideo(videoId: currentVideoId)
+                : nil
             if let alt = await SinkSourceFetchers.findEmbeddableAlternative(
                 title: title,
                 artist: artist,
@@ -624,10 +627,21 @@ final class SinkEmbeddedServer: @unchecked Sendable {
                     "youtubeTitle": alt.youtubeTitle,
                     "durationSec": alt.durationSec,
                     "artworkUrl": alt.artworkUrl,
+                    "ageRestricted": inspectedCurrent?.isAgeRestricted ?? false,
                 ]
                 return .json(payload)
             }
-            return .json(["ok": false, "error": "Встраиваемая версия на YouTube не найдена"], status: 404)
+            var missPayload: [String: Any] = [
+                "ok": false,
+                "ageRestricted": inspectedCurrent?.isAgeRestricted ?? false,
+                "error": inspectedCurrent?.isAgeRestricted == true
+                    ? "Трек 18+ требует входа в аккаунт YouTube"
+                    : "Встраиваемая версия на YouTube не найдена",
+            ]
+            if let reason = inspectedCurrent?.reason {
+                missPayload["reason"] = reason
+            }
+            return .json(missPayload, status: 200)
         }
 
         return .json(["ok": false, "error": "Маршрут не найден"], status: 404)

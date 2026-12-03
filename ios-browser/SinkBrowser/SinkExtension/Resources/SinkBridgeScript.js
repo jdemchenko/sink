@@ -287,6 +287,23 @@
 
     syncNow: () => emitSnapshot(true),
 
+    setYouTubeAccountSignedIn: (signedIn) => {
+      window.__sinkYouTubeAccountSignedIn = Boolean(signedIn);
+      return true;
+    },
+
+    requestYouTubeAccountPlayback: (trackId, videoId, ageRestricted) => {
+      if (!trackId || !videoId) return false;
+      const isSignedIn = Boolean(window.__sinkYouTubeAccountSignedIn);
+      postToNative({
+        type: 'requestYouTubeAccountPlayback',
+        trackId: String(trackId),
+        videoId: String(videoId),
+        ageRestricted: Boolean(ageRestricted),
+      });
+      return isSignedIn;
+    },
+
     playTrackById: (trackId, queueIds, trackFallback) => {
       if (!trackId) return false;
       ensureAppShellRoute();

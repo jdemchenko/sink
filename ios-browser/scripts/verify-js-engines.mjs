@@ -374,6 +374,91 @@ try {
   assert.equal(lockCheck.lockScreenPauseWorked, true, 'Lock Screen MediaSession pause must pause immediately')
   assert.equal(lockCheck.playAfterBgFollowingLockScreenPause, 3, 'Background guard must respect Lock Screen pause')
 
+  // 5c. iOS WebKit Lock Screen timeline scrubbing (setPositionState strictness + seekto)
+  const pageScrub = await context.newPage()
+  await pageScrub.addInitScript(() => {
+    window.__positionStates = []
+    window.__positionStateErrors = 0
+    window.__nativeActionHandlers = {}
+    if (navigator.mediaSession) {
+      const proto = Object.getPrototypeOf(navigator.mediaSession)
+      proto.setActionHandler = function (action, handler) {
+        window.__nativeActionHandlers[action] = handler
+      }
+      // Enforce real WebKit C++ MediaSession::setPositionState constraint: playbackRate === 0 throws TypeError
+      proto.setPositionState = function (state) {
+        if (state && typeof state === 'object' && (!Number.isFinite(state.playbackRate) || state.playbackRate <= 0)) {
+          window.__positionStateErrors += 1
+          throw new TypeError('Playback rate cannot be 0')
+        }
+        window.__positionStates.push(state)
+      }
+    }
+    HTMLMediaElement.prototype.play = function () {
+      Object.defineProperty(this, 'paused', { configurable: true, get: () => false })
+      this.dispatchEvent(new Event('playing'))
+      return Promise.resolve()
+    }
+    HTMLMediaElement.prototype.pause = function () {
+      Object.defineProperty(this, 'paused', { configurable: true, get: () => true })
+      this.dispatchEvent(new Event('pause'))
+    }
+  })
+  await pageScrub.addInitScript({ content: mediaScript })
+  await pageScrub.goto(
+    'data:text/html;charset=utf-8,' +
+      encodeURIComponent('<html><body><video id="v"></video></body></html>'),
+  )
+  const scrubCheck = await pageScrub.evaluate(() => {
+    const v = document.getElementById('v')
+    let curTime = 12
+    Object.defineProperty(v, 'duration', { configurable: true, get: () => 240 })
+    Object.defineProperty(v, 'currentTime', {
+      configurable: true,
+      get: () => curTime,
+      set: (val) => {
+        curTime = val
+      },
+    })
+    let siteSeekCalledWith = null
+    navigator.mediaSession.setActionHandler('seekto', (details) => {
+      siteSeekCalledWith = details.seekTime
+    })
+    v.play()
+    // Pause while checking that setPositionState NEVER sends playbackRate: 0
+    v.pause()
+    // Site attempts to clear positionState or send Infinity duration (YouTube ad/buffering probe)
+    const countBeforeJunk = window.__positionStates.length
+    navigator.mediaSession.setPositionState(null)
+    navigator.mediaSession.setPositionState({ duration: Infinity, playbackRate: 1, position: 0 })
+    const countAfterJunk = window.__positionStates.length
+    // Lock Screen scrub via seekto (with fastSeek: true as iOS sends during drag)
+    window.__nativeActionHandlers.seekto({ action: 'seekto', seekTime: 95.5, fastSeek: true })
+    const lastPos = window.__positionStates[window.__positionStates.length - 1]
+    return {
+      positionStateErrors: window.__positionStateErrors,
+      junkIgnored: countAfterJunk === countBeforeJunk,
+      siteSeekCalledWith,
+      curTimeAfterSeek: curTime,
+      lastPositionState: lastPos,
+      seekBack: window.__nativeActionHandlers.seekbackward,
+      seekFwd: window.__nativeActionHandlers.seekforward,
+      hasPrev: typeof window.__nativeActionHandlers.previoustrack === 'function',
+      hasNext: typeof window.__nativeActionHandlers.nexttrack === 'function',
+    }
+  })
+  assert.equal(scrubCheck.positionStateErrors, 0, 'setPositionState must NEVER send playbackRate <= 0 (WebKit throws TypeError)')
+  assert.equal(scrubCheck.junkIgnored, true, 'Site attempts to clear positionState or set Infinity duration must be blocked')
+  assert.equal(scrubCheck.siteSeekCalledWith, 95.5, 'Lock Screen seekto must invoke site seekto handler')
+  assert.equal(scrubCheck.curTimeAfterSeek, 95.5, 'Lock Screen seekto must move media currentTime to target')
+  assert.equal(scrubCheck.lastPositionState.duration, 240)
+  assert.equal(scrubCheck.lastPositionState.position, 95.5)
+  assert.equal(scrubCheck.lastPositionState.playbackRate > 0, true)
+  assert.equal(scrubCheck.seekBack, null, 'seekbackward must remain null')
+  assert.equal(scrubCheck.seekFwd, null, 'seekforward must remain null')
+  assert.equal(scrubCheck.hasPrev, true, 'previoustrack must remain active')
+  assert.equal(scrubCheck.hasNext, true, 'nexttrack must remain active')
+
   // 6. Cross-frame Lock Screen Next/Prev forwarding (YouTube iframe inside Sink parent frame)
   const pageSinkFrames = await context.newPage()
   await pageSinkFrames.addInitScript({ content: mediaScript })
@@ -1511,10 +1596,11 @@ try {
       const regularSeekTime = topTime
       const regularPosAfterSeek = window.__lastPosState
 
-      // Pause event should publish playbackRate: 0 on Lock Screen
+      // Pause event must keep playbackRate > 0 (WebKit throws TypeError on 0) and set playbackState='paused'
       topPaused = true
       topVid.dispatchEvent(new Event('pause'))
       const posAfterPause = window.__lastPosState
+      const playbackStateAfterPause = navigator.mediaSession.playbackState
 
       // 2. Cross-frame Sink seek forwarding from child YouTube iframe -> parent __sinkExtension.seekTo
       let parentSeekReceived = null
@@ -1545,6 +1631,7 @@ try {
         regularSeekTime,
         regularPosAfterSeek,
         posAfterPause,
+        playbackStateAfterPause,
         childReply,
         parentSeekReceived,
       }
@@ -1558,7 +1645,16 @@ try {
     assert.equal(scrubAudit.topHasSeekTo, true, 'seekto MUST stay registered for Lock Screen scrubbing')
     assert.equal(scrubAudit.regularSeekTime, 73.5, 'Lock Screen seekto MUST scrub <video>.currentTime')
     assert.equal(scrubAudit.regularPosAfterSeek?.position, 73.5, 'setPositionState MUST report scrubbed position')
-    assert.equal(scrubAudit.posAfterPause?.playbackRate, 0, 'Paused state MUST publish playbackRate 0 on Lock Screen')
+    assert.equal(
+      scrubAudit.posAfterPause?.playbackRate > 0,
+      true,
+      'Paused state MUST keep positive playbackRate (WebKit throws TypeError on 0)',
+    )
+    assert.equal(
+      scrubAudit.playbackStateAfterPause,
+      'paused',
+      'Paused state MUST report playbackState=paused on Lock Screen',
+    )
     assert.ok(scrubAudit.childReply, 'Child YouTube iframe MUST respond to seekto')
     assert.equal(scrubAudit.childReply.childTime, 92, 'Child iframe <video> MUST seek immediately to 92s')
     assert.equal(scrubAudit.childReply.seekBackNull, true, 'Child iframe seekbackward MUST stay null')

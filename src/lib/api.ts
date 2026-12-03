@@ -139,3 +139,40 @@ export async function saveLocalDeviceLibrary(library: import('./types').LibraryS
     /* best-effort on-device SQLite backup */
   }
 }
+
+export async function resolveEmbeddableYouTubeAlternative(params: {
+  videoId?: string
+  title: string
+  artist: string
+  excludeVideoIds?: string[]
+}): Promise<{
+  youtubeVideoId: string
+  youtubeTitle?: string
+  durationSec?: number
+  artworkUrl?: string
+} | null> {
+  try {
+    const res = await fetch('/api/tracks/resolve-embed', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(params),
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as {
+      ok?: boolean
+      youtubeVideoId?: string
+      youtubeTitle?: string
+      durationSec?: number
+      artworkUrl?: string
+    }
+    if (data.ok === false || !data.youtubeVideoId) return null
+    return {
+      youtubeVideoId: data.youtubeVideoId,
+      youtubeTitle: data.youtubeTitle,
+      durationSec: typeof data.durationSec === 'number' ? data.durationSec : undefined,
+      artworkUrl: data.artworkUrl,
+    }
+  } catch {
+    return null
+  }
+}

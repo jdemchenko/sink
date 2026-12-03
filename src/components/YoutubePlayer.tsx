@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { resolveEmbeddableYouTubeAlternative } from '../lib/api'
 import { EMBED_SKIP_CAP, useApp } from '../lib/AppContext'
 
 declare global {
@@ -80,6 +81,7 @@ export function YoutubePlayer() {
     setPosition,
     registerYtSeek,
     updateTrackDuration,
+    replaceTrackYoutubeMatch,
     reportEmbedError,
     skipNext,
   } = useApp()
@@ -97,13 +99,18 @@ export function YoutubePlayer() {
   const resumeAttemptsRef = useRef(0)
   const embedHostRef = useRef<string>(PRIMARY_EMBED_HOST)
   const fallbackAttemptedVideoRef = useRef<string | null>(null)
+  const failedVideoIdsByTrackRef = useRef<Map<string, Set<string>>>(new Map())
+  const resolvingAltForTrackRef = useRef<string | null>(null)
   const skipFailuresRef = useRef(player.skipFailures)
   const skipNextRef = useRef(skipNext)
   const setPlayingRef = useRef(setPlaying)
   const reportEmbedErrorRef = useRef(reportEmbedError)
   const updateTrackDurationRef = useRef(updateTrackDuration)
+  const replaceTrackYoutubeMatchRef = useRef(replaceTrackYoutubeMatch)
   const track = player.currentTrackId ? library.tracks[player.currentTrackId] : null
   const trackIdRef = useRef<string | null>(track?.id ?? null)
+  const trackTitleRef = useRef<string>(track?.title ?? '')
+  const trackArtistRef = useRef<string>(track?.artist ?? '')
   const trackDurationRef = useRef<number>(track?.durationSec ?? 0)
   const youtubeId = track?.youtubeId
   // Only hard-block unmatched (no video). Prior embed_unavailable is device-local —
@@ -118,7 +125,10 @@ export function YoutubePlayer() {
   setPlayingRef.current = setPlaying
   reportEmbedErrorRef.current = reportEmbedError
   updateTrackDurationRef.current = updateTrackDuration
+  replaceTrackYoutubeMatchRef.current = replaceTrackYoutubeMatch
   trackIdRef.current = track?.id ?? null
+  trackTitleRef.current = track?.title ?? ''
+  trackArtistRef.current = track?.artist ?? ''
   trackDurationRef.current = track?.durationSec ?? 0
   youtubeIdRef.current = youtubeId ?? null
   embedBlockedRef.current = embedBlocked
@@ -208,10 +218,16 @@ export function YoutubePlayer() {
       clearBotWallTimer()
       sawPlayingRef.current = false
       scheduleColdStartKick(0)
-      // YouTube's "confirm you are not a bot" interstitial often never fires onError —
-      // the iframe just sits paused. Treat "wanted play but never PLAYING" as a soft fail.
+      // YouTube's "confirm you are not a bot" or restricted-embed interstitial sometimes never
+      // fires onError — the iframe just sits paused. Try an embeddable alternative first before
+      // surfacing the error banner.
       botWallTimer.current = window.setTimeout(() => {
         if (!mountedRef.current || sawPlayingRef.current || !wantPlayRef.current) return
+        const curVid = youtubeIdRef.current
+        const curTrackId = trackIdRef.current
+        if (curVid && curTrackId && tryResolveAlternativeEmbed(curVid, curTrackId)) {
+          return
+        }
         reportEmbedErrorRef.current(
           'Плеер не получил поток от YouTube — нажмите «Повтор» или переключите трек',
         )
@@ -230,6 +246,17 @@ export function YoutubePlayer() {
       }
     }
 
+    function hydrateDurationIfNeeded(playerInstance: any) {
+      try {
+        const dur = Number(playerInstance?.getDuration?.()) || 0
+        if (dur > 0 && trackIdRef.current && trackDurationRef.current <= 0) {
+          updateTrackDurationRef.current(trackIdRef.current, dur)
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+
     function destroyPlayerInstance() {
       readyRef.current = false
       videoIdRef.current = null
@@ -240,6 +267,55 @@ export function YoutubePlayer() {
         /* ignore */
       }
       playerRef.current = null
+      if (hostRef.current) {
+        hostRef.current.innerHTML = ''
+      }
+    }
+
+    function tryResolveAlternativeEmbed(failedVideoId: string, curTrackId: string): boolean {
+      const title = trackTitleRef.current.trim()
+      if (!title || !curTrackId) return false
+      if (resolvingAltForTrackRef.current === curTrackId) return true
+
+      let failedSet = failedVideoIdsByTrackRef.current.get(curTrackId)
+      if (!failedSet) {
+        failedSet = new Set<string>()
+        failedVideoIdsByTrackRef.current.set(curTrackId, failedSet)
+      }
+      failedSet.add(failedVideoId)
+      // Cap automatic alternative searches per track at 2 to prevent loops.
+      if (failedSet.size > 3) return false
+
+      resolvingAltForTrackRef.current = curTrackId
+      const excludeList = Array.from(failedSet)
+      const artist = trackArtistRef.current.trim()
+
+      void resolveEmbeddableYouTubeAlternative({
+        videoId: failedVideoId,
+        title,
+        artist,
+        excludeVideoIds: excludeList,
+      }).then((alt) => {
+        if (resolvingAltForTrackRef.current === curTrackId) {
+          resolvingAltForTrackRef.current = null
+        }
+        if (!mountedRef.current || trackIdRef.current !== curTrackId) return
+        if (alt && alt.youtubeVideoId && !failedSet!.has(alt.youtubeVideoId)) {
+          embedHostRef.current = PRIMARY_EMBED_HOST
+          fallbackAttemptedVideoRef.current = null
+          destroyPlayerInstance()
+          replaceTrackYoutubeMatchRef.current(curTrackId, {
+            youtubeId: alt.youtubeVideoId,
+            youtubeTitle: alt.youtubeTitle,
+            durationSec: alt.durationSec,
+            artworkUrl: alt.artworkUrl,
+            matchNote: 'Встраиваемая версия на YouTube',
+          })
+          return
+        }
+        handleEmbedFail()
+      })
+      return true
     }
 
     async function ensurePlayer() {
@@ -252,7 +328,7 @@ export function YoutubePlayer() {
         }
         return
       }
-      if (effectCancelled || !mountedRef.current) return
+      if (effectCancelled || !mountedRef.current || !hostRef.current) return
 
       if (!playerRef.current) {
         readyRef.current = false
@@ -267,7 +343,14 @@ export function YoutubePlayer() {
           kickNativeIframePlayback()
         }
 
-        const instance = new window.YT.Player(hostRef.current, {
+        // Always mount YT.Player into a fresh child node inside hostRef so YT's DOM
+        // replacement (div -> iframe) never detaches hostRef itself on rebuild/fallback.
+        hostRef.current.innerHTML = ''
+        const mountEl = document.createElement('div')
+        mountEl.className = 'yt-player-host__el'
+        hostRef.current.appendChild(mountEl)
+
+        const instance = new window.YT.Player(mountEl, {
           width: '100%',
           height: '100%',
           host: embedHostRef.current,
@@ -287,6 +370,7 @@ export function YoutubePlayer() {
               if (playerRef.current !== instance) return
               readyRef.current = true
               configureIframeAttributes(instance)
+              hydrateDurationIfNeeded(instance)
               syncPlayback()
             },
             onStateChange: (e: any) => {
@@ -302,24 +386,19 @@ export function YoutubePlayer() {
                 sawPlayingRef.current = true
                 resumeAttemptsRef.current = 0
                 clearBotWallTimer()
-                try {
-                  const dur = Number(playerRef.current?.getDuration?.()) || 0
-                  if (dur > 0 && trackIdRef.current && trackDurationRef.current <= 0) {
-                    updateTrackDurationRef.current(trackIdRef.current, dur)
-                  }
-                } catch {
-                  /* ignore */
-                }
+                hydrateDurationIfNeeded(playerRef.current)
                 setPlayingRef.current(true)
                 return
               }
 
               if (e.data === buffering) {
+                hydrateDurationIfNeeded(playerRef.current)
                 // Still loading — keep waiting for PLAYING / bot-wall timeout.
                 return
               }
 
               if (e.data === cued) {
+                hydrateDurationIfNeeded(playerRef.current)
                 if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 5) {
                   resumeAttemptsRef.current += 1
                   try {
@@ -381,13 +460,12 @@ export function YoutubePlayer() {
               clearBotWallTimer()
               const code = Number(e?.data ?? 0)
               const curVid = youtubeIdRef.current
-              // Automatic in-app embed host fallback (youtube.com <-> youtube-nocookie.com)
-              // before reporting failure — never forces leaving the app for YouTube.
-              if (
-                curVid &&
-                fallbackAttemptedVideoRef.current !== curVid &&
-                (code === 101 || code === 150 || code === 152 || code === 153 || code === 2)
-              ) {
+              const curTrackId = trackIdRef.current
+              const isEmbedRecoverable =
+                code === 101 || code === 150 || code === 152 || code === 153 || code === 100 || code === 2 || code === 5
+              // Step 1: Automatic in-app embed host fallback (youtube.com <-> youtube-nocookie.com)
+              // before trying an alternative video — never forces leaving the app for YouTube.
+              if (curVid && fallbackAttemptedVideoRef.current !== curVid && isEmbedRecoverable) {
                 fallbackAttemptedVideoRef.current = curVid
                 embedHostRef.current =
                   embedHostRef.current === PRIMARY_EMBED_HOST
@@ -396,6 +474,14 @@ export function YoutubePlayer() {
                 destroyPlayerInstance()
                 void ensurePlayer()
                 return
+              }
+              // Step 2: If both embed hosts reject this videoId (e.g. Content-ID / uploader disabled
+              // embedding on a music reupload), resolve an embeddable alternative in-app via the
+              // local embedded server and persist the working videoId automatically.
+              if (curVid && curTrackId && isEmbedRecoverable) {
+                if (tryResolveAlternativeEmbed(curVid, curTrackId)) {
+                  return
+                }
               }
               handleEmbedFail()
             },

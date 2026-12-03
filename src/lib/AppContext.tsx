@@ -135,6 +135,16 @@ type AppContextValue = {
   /** YoutubePlayer registers the live IFrame seekTo bridge. */
   registerYtSeek: (fn: ((sec: number) => void) | null) => void
   updateTrackDuration: (trackId: string, durationSec: number) => void
+  replaceTrackYoutubeMatch: (
+    trackId: string,
+    match: {
+      youtubeId: string
+      youtubeTitle?: string
+      durationSec?: number
+      artworkUrl?: string
+      matchNote?: string
+    },
+  ) => void
   reportEmbedError: (message: string) => void
   clearEmbedError: () => void
   lyricsTrackId: string | null
@@ -735,6 +745,51 @@ export function AppProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const replaceTrackYoutubeMatch = useCallback(
+    (
+      trackId: string,
+      match: {
+        youtubeId: string
+        youtubeTitle?: string
+        durationSec?: number
+        artworkUrl?: string
+        matchNote?: string
+      },
+    ) => {
+      const nextYoutubeId = match.youtubeId.trim()
+      if (!nextYoutubeId) return
+      setLibrary((prev) => {
+        const existing = prev.tracks[trackId]
+        if (!existing) return prev
+        const nextDur =
+          match.durationSec && Number.isFinite(match.durationSec) && match.durationSec > 0
+            ? Math.round(match.durationSec)
+            : existing.durationSec
+        return {
+          ...prev,
+          tracks: {
+            ...prev.tracks,
+            [trackId]: {
+              ...existing,
+              youtubeId: nextYoutubeId,
+              youtubeTitle: match.youtubeTitle || existing.youtubeTitle,
+              durationSec: nextDur,
+              artworkUrl: existing.artworkUrl || match.artworkUrl,
+              matchStatus: 'matched',
+              matchNote: match.matchNote || 'Встраиваемая версия на YouTube',
+            },
+          },
+        }
+      })
+      setPlayer((prev) =>
+        prev.currentTrackId === trackId
+          ? { ...prev, embedError: null, skipFailures: 0, positionSec: 0, isPlaying: true }
+          : prev,
+      )
+    },
+    [],
+  )
+
   const clearEmbedError = useCallback(() => {
     setPlayer((prev) => ({ ...prev, embedError: null, skipFailures: 0 }))
   }, [])
@@ -1029,6 +1084,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       seekTo,
       registerYtSeek,
       updateTrackDuration,
+      replaceTrackYoutubeMatch,
       reportEmbedError,
       clearEmbedError,
       lyricsTrackId,
@@ -1065,6 +1121,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       seekTo,
       registerYtSeek,
       updateTrackDuration,
+      replaceTrackYoutubeMatch,
       reportEmbedError,
       clearEmbedError,
       lyricsTrackId,

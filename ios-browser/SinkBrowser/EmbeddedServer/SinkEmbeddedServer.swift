@@ -598,6 +598,38 @@ final class SinkEmbeddedServer: @unchecked Sendable {
             }
         }
 
+        // 6. Runtime Embeddable YouTube Alternative Lookup (recovers already-imported tracks whose
+        //    original YouTube videoId has embedding disabled by uploader / Content ID).
+        if method == "POST" && path == "/api/tracks/resolve-embed" {
+            let bodyObj = parseJSONObject(req.body) ?? [:]
+            let title = ((bodyObj["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let artist = ((bodyObj["artist"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let currentVideoId = ((bodyObj["videoId"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawExclude = (bodyObj["excludeVideoIds"] as? [String]) ?? []
+            var excludeSet = Set(rawExclude.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+            if !currentVideoId.isEmpty {
+                excludeSet.insert(currentVideoId)
+            }
+            guard !title.isEmpty else {
+                return .json(["ok": false, "error": "Не указано название трека"], status: 400)
+            }
+            if let alt = await SinkSourceFetchers.findEmbeddableAlternative(
+                title: title,
+                artist: artist,
+                excludeVideoIds: excludeSet
+            ) {
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "youtubeVideoId": alt.youtubeVideoId,
+                    "youtubeTitle": alt.youtubeTitle,
+                    "durationSec": alt.durationSec,
+                    "artworkUrl": alt.artworkUrl,
+                ]
+                return .json(payload)
+            }
+            return .json(["ok": false, "error": "Встраиваемая версия на YouTube не найдена"], status: 404)
+        }
+
         return .json(["ok": false, "error": "Маршрут не найден"], status: 404)
     }
 

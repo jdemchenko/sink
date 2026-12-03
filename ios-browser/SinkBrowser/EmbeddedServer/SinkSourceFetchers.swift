@@ -56,6 +56,31 @@ enum SinkSourceFetchers {
         ]
     ]
 
+    private static let ytEmbedContext: [String: Any] = [
+        "client": [
+            "clientName": "WEB_EMBEDDED_PLAYER",
+            "clientVersion": "1.20241126.01.00",
+            "hl": "en",
+            "gl": "US",
+        ]
+    ]
+
+    struct YouTubeVideoInspection: Sendable {
+        let videoId: String
+        let title: String?
+        let author: String?
+        let durationMs: Int?
+        let playableInEmbed: Bool
+        let playabilityStatus: String?
+    }
+
+    struct YouTubeEmbedAlternative: Sendable {
+        let youtubeVideoId: String
+        let youtubeTitle: String
+        let durationSec: Int
+        let artworkUrl: String
+    }
+
     // MARK: - Unified Entry Point
 
     static func loadSourceTracks(url rawURL: String) async throws -> SinkCollectionResult {
@@ -500,11 +525,62 @@ enum SinkSourceFetchers {
 
     // MARK: - YouTube
 
+    /// Inspects a YouTube video via `youtubei/v1/player` using the embedded player client context
+    /// so we get both real duration (`lengthSeconds`) and whether embedding is allowed
+    /// (`playabilityStatus.playableInEmbed` / `status`).
+    static func inspectYouTubeVideo(videoId: String) async -> YouTubeVideoInspection? {
+        let embedBody: [String: Any] = ["context": ytEmbedContext, "videoId": videoId]
+        let webBody: [String: Any] = ["context": ytContext, "videoId": videoId]
+
+        let json: [String: Any]
+        if let embedJson = try? await youtubeiPOST(endpoint: "player", body: embedBody) {
+            json = embedJson
+        } else if let webJson = try? await youtubeiPOST(endpoint: "player", body: webBody) {
+            json = webJson
+        } else {
+            return nil
+        }
+
+        let details = json["videoDetails"] as? [String: Any]
+        let playability = json["playabilityStatus"] as? [String: Any]
+        let status = (playability?["status"] as? String)?.uppercased()
+        let explicitPlayableInEmbed = playability?["playableInEmbed"] as? Bool
+
+        let statusAllowsPlay = (status == nil || status == "OK")
+        let playableInEmbed: Bool
+        if let explicit = explicitPlayableInEmbed {
+            playableInEmbed = explicit && statusAllowsPlay
+        } else {
+            playableInEmbed = statusAllowsPlay
+        }
+
+        let rawTitle = (details?["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawAuthor = (details?["author"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lengthSec = Int((details?["lengthSeconds"] as? String) ?? "") ?? 0
+
+        return YouTubeVideoInspection(
+            videoId: videoId,
+            title: (rawTitle?.isEmpty == false) ? rawTitle : nil,
+            author: (rawAuthor?.isEmpty == false) ? rawAuthor : nil,
+            durationMs: lengthSec > 0 ? lengthSec * 1000 : nil,
+            playableInEmbed: playableInEmbed,
+            playabilityStatus: status
+        )
+    }
+
     private static func fetchYouTubeVideo(videoId: String) async throws -> (title: String, tracks: [SinkSourceTrack]) {
         let watchURL = "https://www.youtube.com/watch?v=\(videoId)"
 
-        // Attempt 1: oEmbed
-        if let encoded = watchURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+        // Attempt 1: youtubei player (gives real lengthSeconds AND embed playability info)
+        let inspected = await inspectYouTubeVideo(videoId: videoId)
+
+        var title = inspected?.title ?? ""
+        var author = inspected?.author ?? ""
+        let durationMs = inspected?.durationMs
+
+        // Attempt 2: oEmbed fallback/enrichment when title or author is missing
+        if title.isEmpty || author.isEmpty,
+           let encoded = watchURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
            let oembedURL = URL(string: "https://www.youtube.com/oembed?url=\(encoded)&format=json") {
             var req = URLRequest(url: oembedURL)
             req.timeoutInterval = 10
@@ -515,35 +591,30 @@ enum SinkSourceFetchers {
                let http = response as? HTTPURLResponse,
                (200..<300).contains(http.statusCode),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                let title = ((json["title"] as? String) ?? "Видео YouTube").trimmingCharacters(in: .whitespacesAndNewlines)
-                let author = ((json["author_name"] as? String) ?? "YouTube").trimmingCharacters(in: .whitespacesAndNewlines)
-                let track = SinkSourceTrack(
-                    sourceId: videoId,
-                    title: title.isEmpty ? "Видео YouTube" : title,
-                    artist: author.isEmpty ? "YouTube" : author,
-                    durationMs: nil,
-                    artworkUrl: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg",
-                    sourceUrl: watchURL
-                )
-                return (track.title, [track])
+                if title.isEmpty {
+                    title = ((json["title"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if author.isEmpty {
+                    author = ((json["author_name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                }
             }
         }
 
-        // Attempt 2: youtubei player
-        let json = try await youtubeiPOST(endpoint: "player", body: ["context": ytContext, "videoId": videoId])
-        let details = json["videoDetails"] as? [String: Any]
-        let title = (details?["title"] as? String) ?? "Видео YouTube"
-        let author = (details?["author"] as? String) ?? "YouTube"
-        let lengthSec = Int((details?["lengthSeconds"] as? String) ?? "0") ?? 0
+        if title.isEmpty && inspected == nil {
+            throw SinkServerError(message: "Не удалось загрузить информацию о видео YouTube")
+        }
+
+        let resolvedTitle = title.isEmpty ? "Видео YouTube" : title
+        let resolvedAuthor = author.isEmpty ? "YouTube" : author
         let track = SinkSourceTrack(
             sourceId: videoId,
-            title: title,
-            artist: author,
-            durationMs: lengthSec > 0 ? lengthSec * 1000 : nil,
-            artworkUrl: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg",
+            title: resolvedTitle,
+            artist: resolvedAuthor,
+            durationMs: durationMs,
+            artworkUrl: youtubeThumb(videoId),
             sourceUrl: watchURL
         )
-        return (title, [track])
+        return (resolvedTitle, [track])
     }
 
     private static func fetchYouTubePlaylist(playlistId: String) async throws -> (title: String, tracks: [SinkSourceTrack]) {
@@ -715,13 +786,121 @@ enum SinkSourceFetchers {
 
     // MARK: - YouTube Track Matching (port of server/match.ts, no match %)
 
+    /// Searches YouTube for an embeddable alternative video matching `title`/`artist`
+    /// while excluding already-failed video IDs (e.g. Content-ID or uploader embed-blocked clips).
+    static func findEmbeddableAlternative(
+        title: String,
+        artist: String,
+        excludeVideoIds: Set<String>
+    ) async -> YouTubeEmbedAlternative? {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return nil }
+
+        // If the title already looks like "Artist - Track" (common on YouTube reupload channels
+        // such as "Баста-Кинолента & Легенда" uploaded by a third-party channel "NARKOZ"),
+        // searching the title alone first avoids locking onto the non-embeddable reupload channel.
+        let titleHasArtistSeparator = cleanTitle.range(of: #"[-–—]"#, options: .regularExpression) != nil
+        var queries: [String] = []
+        if titleHasArtistSeparator || cleanArtist.isEmpty || cleanArtist.caseInsensitiveCompare("YouTube") == .orderedSame {
+            queries.append(cleanTitle)
+            queries.append("\(cleanTitle) audio")
+            if !cleanArtist.isEmpty && cleanArtist.caseInsensitiveCompare("YouTube") != .orderedSame {
+                queries.append("\(cleanArtist) \(cleanTitle)")
+            }
+        } else {
+            queries.append("\(cleanArtist) \(cleanTitle)")
+            queries.append("\(cleanArtist) \(cleanTitle) audio")
+            queries.append(cleanTitle)
+        }
+
+        var collected: [SinkYouTubeSearchHit] = []
+        var seenIds = excludeVideoIds
+        for query in queries {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let hits = try? await searchYouTube(query: trimmed, limit: 8) {
+                for hit in hits where !seenIds.contains(hit.videoId) {
+                    seenIds.insert(hit.videoId)
+                    collected.append(hit)
+                }
+            }
+            if collected.count >= 10 { break }
+        }
+
+        guard !collected.isEmpty else { return nil }
+
+        // When scoring a YouTube track whose title already embeds "Artist - Song", treat
+        // artist as empty if channel is a third-party reuploader so Topic/official uploads rank high.
+        let effectiveArtist = titleHasArtistSeparator ? "" : cleanArtist
+        let probeTrack = SinkSourceTrack(
+            sourceId: "probe",
+            title: cleanTitle,
+            artist: effectiveArtist,
+            durationMs: nil,
+            artworkUrl: nil,
+            sourceUrl: nil
+        )
+        let ranked = collected
+            .map { (hit: $0, score: scoreHit(track: probeTrack, hit: $0)) }
+            .sorted { $0.score > $1.score }
+
+        let candidates = ranked.filter { $0.score >= 0.25 }.prefix(6)
+        let shortlist = candidates.isEmpty ? Array(ranked.prefix(4)) : Array(candidates)
+
+        for candidate in shortlist {
+            let hit = candidate.hit
+            if let inspected = await inspectYouTubeVideo(videoId: hit.videoId), inspected.playableInEmbed {
+                let durFromInspect = inspected.durationMs.map { Int(round(Double($0) / 1000.0)) } ?? 0
+                let durFromHit = parseLengthMs(hit.lengthText).map { Int(round(Double($0) / 1000.0)) } ?? 0
+                let resolvedDuration = durFromInspect > 0 ? durFromInspect : durFromHit
+                return YouTubeEmbedAlternative(
+                    youtubeVideoId: hit.videoId,
+                    youtubeTitle: inspected.title ?? hit.title,
+                    durationSec: resolvedDuration,
+                    artworkUrl: youtubeThumb(hit.videoId)
+                )
+            }
+        }
+        return nil
+    }
+
     static func matchTrackToYouTube(track: SinkSourceTrack, platform: SinkSourcePlatform) async -> SinkMatchedTrack {
         if platform == .youtube {
+            let inspected = await inspectYouTubeVideo(videoId: track.sourceId)
+            let resolvedDurationMs = track.durationMs ?? inspected?.durationMs
+            let baseDurationSec = resolvedDurationMs.map { Int(round(Double($0) / 1000.0)) } ?? 0
+
+            // If the exact YouTube video disables embedding (Content ID / uploader setting),
+            // proactively swap to an embeddable YouTube upload of the same track so in-app playback works.
+            if let inspected, !inspected.playableInEmbed {
+                if let alt = await findEmbeddableAlternative(
+                    title: track.title,
+                    artist: track.artist,
+                    excludeVideoIds: [track.sourceId]
+                ) {
+                    return SinkMatchedTrack(
+                        id: "yt-\(track.sourceId)",
+                        title: track.title,
+                        artist: track.artist,
+                        durationSec: alt.durationSec > 0 ? alt.durationSec : baseDurationSec,
+                        artworkUrl: track.artworkUrl ?? alt.artworkUrl,
+                        sourceUrl: track.sourceUrl,
+                        platform: platform,
+                        externalId: track.sourceId,
+                        youtubeVideoId: alt.youtubeVideoId,
+                        youtubeTitle: alt.youtubeTitle,
+                        matchStatus: "matched",
+                        matchNote: "Встраиваемая версия на YouTube"
+                    )
+                }
+            }
+
             return SinkMatchedTrack(
                 id: "yt-\(track.sourceId)",
                 title: track.title,
                 artist: track.artist,
-                durationSec: track.durationMs.map { Int(round(Double($0) / 1000.0)) } ?? 0,
+                durationSec: baseDurationSec,
                 artworkUrl: track.artworkUrl ?? youtubeThumb(track.sourceId),
                 sourceUrl: track.sourceUrl,
                 platform: platform,
@@ -749,23 +928,40 @@ enum SinkSourceFetchers {
             .map { (hit: $0, score: scoreHit(track: track, hit: $0)) }
             .sorted { $0.score > $1.score }
 
-        guard let best = ranked.first, best.score >= 0.35 else {
+        guard let top = ranked.first, top.score >= 0.35 else {
             return unmatched(track: track, platform: platform, note: "Близкое видео на YouTube не найдено")
         }
 
+        // Prefer the highest-ranked candidate that actually permits embedded playback.
+        var chosen = top.hit
+        var inspectedDurationMs: Int?
+        for candidate in ranked.prefix(4) where candidate.score >= 0.35 {
+            if let inspected = await inspectYouTubeVideo(videoId: candidate.hit.videoId) {
+                if inspected.playableInEmbed {
+                    chosen = candidate.hit
+                    inspectedDurationMs = inspected.durationMs
+                    break
+                }
+            } else {
+                chosen = candidate.hit
+                break
+            }
+        }
+
+        let resolvedDurationMs = track.durationMs ?? inspectedDurationMs ?? parseLengthMs(chosen.lengthText)
         return SinkMatchedTrack(
-            id: "\(platform.rawValue)-\(track.sourceId)-\(best.hit.videoId)",
+            id: "\(platform.rawValue)-\(track.sourceId)-\(chosen.videoId)",
             title: track.title,
             artist: track.artist,
-            durationSec: track.durationMs.map { Int(round(Double($0) / 1000.0)) } ?? 0,
-            artworkUrl: track.artworkUrl ?? youtubeThumb(best.hit.videoId),
+            durationSec: resolvedDurationMs.map { Int(round(Double($0) / 1000.0)) } ?? 0,
+            artworkUrl: track.artworkUrl ?? youtubeThumb(chosen.videoId),
             sourceUrl: track.sourceUrl,
             platform: platform,
             externalId: track.sourceId,
-            youtubeVideoId: best.hit.videoId,
-            youtubeTitle: best.hit.title,
+            youtubeVideoId: chosen.videoId,
+            youtubeTitle: chosen.title,
             matchStatus: "matched",
-            matchNote: best.hit.title.isEmpty ? "Найден на YouTube" : "«\(best.hit.title)»"
+            matchNote: chosen.title.isEmpty ? "Найден на YouTube" : "«\(chosen.title)»"
         )
     }
 

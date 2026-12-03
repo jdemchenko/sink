@@ -9,7 +9,10 @@
 
   const LIBRARY_KEY = 'sink.library.v1';
   const PLAYER_KEY = 'sink.player.v1';
-  let lastSnapshotJson = '';
+  let lastPlayerJson = '';
+  let lastLibraryRef = null;
+  let lastLibraryJson = '';
+  let lastAppReady = null;
   let lastMetadataKey = '';
   let latestAppState = null;
   let pendingActions = [];
@@ -164,10 +167,40 @@
   function emitSnapshot(force) {
     const snap = readSnapshot();
     pushLockScreenMetadata(snap);
-    const json = JSON.stringify(snap);
-    if (!force && json === lastSnapshotJson) return;
-    lastSnapshotJson = json;
-    postToNative(snap);
+
+    const playerJson = JSON.stringify(snap.player);
+    let libraryChanged = Boolean(force) || lastAppReady !== snap.appReady;
+    if (!libraryChanged) {
+      if (snap.appReady) {
+        // React replaces `appState.library` immutably on any library edit — O(1) reference check
+        // avoids serializing 1000+ tracks across WKWebView IPC on every 500ms position tick.
+        libraryChanged = snap.library !== lastLibraryRef;
+      } else {
+        const libJson = JSON.stringify(snap.library);
+        libraryChanged = libJson !== lastLibraryJson;
+        if (libraryChanged) lastLibraryJson = libJson;
+      }
+    }
+
+    const playerChanged = playerJson !== lastPlayerJson;
+    if (!force && !libraryChanged && !playerChanged) return;
+
+    lastPlayerJson = playerJson;
+    lastAppReady = snap.appReady;
+    if (libraryChanged) {
+      lastLibraryRef = snap.library;
+      if (!snap.appReady) {
+        lastLibraryJson = JSON.stringify(snap.library);
+      }
+      postToNative(snap);
+    } else {
+      postToNative({
+        type: snap.type,
+        appReady: snap.appReady,
+        url: snap.url,
+        player: snap.player,
+      });
+    }
   }
 
   function scheduleEmit(delayMs) {

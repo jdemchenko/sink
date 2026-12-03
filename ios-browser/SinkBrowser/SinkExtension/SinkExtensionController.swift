@@ -53,6 +53,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     private var fallbackFlushTask: Task<Void, Never>?
     private var navigationRetryCount: Int = 0
     private var lastSyncedLibrarySignature: String = ""
+    private var lastPersistedPlayerStructuralKey: String = ""
+    private var lastPersistedPlayerAt: Date = .distantPast
     private var importRunnerTask: Task<Void, Never>?
     private var importBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var isImportPausedForBackgroundExpiry: Bool = false
@@ -63,6 +65,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     private var accountPlaybackDidStart: Bool = false
 
     private static let cachedPlayerStateKey = "sink.native.lastPlayerSnapshot.v1"
+    private static let iso8601Formatter = ISO8601DateFormatter()
 
     var currentTrack: SinkTrack? {
         guard let id = player.currentTrackId else { return nil }
@@ -106,7 +109,17 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         player = decoded
     }
 
-    private func persistCachedPlayerSnapshot(_ state: SinkPlayerState) {
+    private func persistCachedPlayerSnapshot(_ state: SinkPlayerState, force: Bool = false) {
+        let structuralKey = "\(state.currentTrackId ?? "")|\(state.queue.count)|\(state.orderedQueue.count)|\(state.repeatEnabled)"
+        let now = Date()
+        if !force,
+           structuralKey == lastPersistedPlayerStructuralKey,
+           now.timeIntervalSince(lastPersistedPlayerAt) < 10.0 {
+            return
+        }
+        lastPersistedPlayerStructuralKey = structuralKey
+        lastPersistedPlayerAt = now
+
         var snapshot = state
         snapshot.isPlaying = false
         snapshot.shuffle = false
@@ -114,6 +127,17 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         if let encoded = try? JSONEncoder().encode(snapshot) {
             UserDefaults.standard.set(encoded, forKey: Self.cachedPlayerStateKey)
         }
+    }
+
+    private static func librarySignature(for lib: SinkLibraryState) -> String {
+        var matchedCount = 0
+        for track in lib.tracks.values where !(track.youtubeId ?? "").isEmpty {
+            matchedCount += 1
+        }
+        let playlistSummary = lib.playlists
+            .map { "\($0.id):\($0.name):\($0.trackIds.count)" }
+            .joined(separator: ",")
+        return "\(lib.playlists.count):\(lib.tracks.count):\(matchedCount):\(playlistSummary)"
     }
 
     private func hydrateLibraryFromEmbeddedStore() {
@@ -767,7 +791,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
 
     private func syncCurrentLibraryIfNeeded() {
         guard !library.tracks.isEmpty else { return }
-        let sig = "\(library.playlists.count):\(library.tracks.count):\(library.playlists.first?.id ?? "")"
+        let sig = Self.librarySignature(for: library)
         guard !isAppReady || sig != lastSyncedLibrarySignature else { return }
         guard let encoded = try? JSONEncoder().encode(library),
               let jsonString = String(data: encoded, encoding: .utf8)
@@ -973,7 +997,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         else { return }
 
         await SinkSQLiteStore.shared.saveLibraryData(encoded)
-        let signature = "\(library.playlists.count):\(library.tracks.count):\(library.playlists.first?.id ?? "")"
+        let signature = Self.librarySignature(for: library)
 
         // While the app is backgrounded without active WebView JS execution, avoid flooding
         // pendingJSCommands; SQLite is already up-to-date and we force-sync on foreground resume.
@@ -1011,12 +1035,13 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             trackIds.append(track.id)
         }
 
+        let existingCreatedAt = library.playlists.first(where: { $0.id == plId })?.createdAt
         let playlist = SinkPlaylist(
             id: plId,
             name: job.playlistName.isEmpty ? "Импорт" : job.playlistName,
             description: job.message,
             trackIds: trackIds,
-            createdAt: ISO8601DateFormatter().string(from: Date()),
+            createdAt: existingCreatedAt ?? Self.iso8601Formatter.string(from: Date()),
             sourceUrl: job.sourceUrl,
             platform: job.platform
         )
@@ -1358,8 +1383,11 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             self.connectionStatus = "Локальный Синк активен (127.0.0.1:\(SinkEmbeddedServer.shared.port))"
             if let lib = parsed.library {
                 if !lib.playlists.isEmpty || !lib.tracks.isEmpty || self.library.playlists.isEmpty {
-                    self.library = lib
-                    self.lastSyncedLibrarySignature = "\(lib.playlists.count):\(lib.tracks.count):\(lib.playlists.first?.id ?? "")"
+                    let sig = Self.librarySignature(for: lib)
+                    if sig != self.lastSyncedLibrarySignature || self.library.tracks.isEmpty {
+                        self.library = lib
+                        self.lastSyncedLibrarySignature = sig
+                    }
                 }
             }
             if let p = parsed.player {

@@ -1,6 +1,6 @@
 // SinkBridgeScript.js
 // Injected into the embedded Sink web app (sink.apps.grok.bot) so native browser chrome,
-// mini-player, Lock Screen Now Playing, and extension panels stay in two-way sync.
+// mini-player, and extension panels stay in two-way sync without conflicting with WebKit's audio session.
 (() => {
   'use strict';
 
@@ -128,21 +128,25 @@
     play: () => {
       const playing = inferDomPlayingState();
       if (playing === false) {
-        clickSelector('.btn--play');
+        const clicked = clickSelector('.btn--play');
+        if (clicked) return true;
       }
       if (window.__sinkBrowserMediaGuard) {
         window.__sinkBrowserMediaGuard.userPlay();
       }
+      return true;
     },
 
     pause: () => {
       const playing = inferDomPlayingState();
       if (playing === true) {
-        clickSelector('.btn--play');
+        const clicked = clickSelector('.btn--play');
+        if (clicked) return true;
       }
       if (window.__sinkBrowserMediaGuard) {
         window.__sinkBrowserMediaGuard.userPause();
       }
+      return true;
     },
 
     nextTrack: () => clickSelector('[aria-label="Следующий"]'),

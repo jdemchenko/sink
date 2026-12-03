@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import WebKit
 
 /// First-class built-in Синк browser extension engine.
@@ -32,13 +33,15 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     @Published var importError: String?
     @Published var isLoaded: Bool = false
     @Published var connectionStatus: String = "Готов к работе"
+    @Published private(set) var sinkWebView: WKWebView?
+
+    var onOpenExternalURLInTab: ((URL) -> Void)?
 
     private let factory: BrowserWebViewFactory
     private let settings: BrowserSettings
     private let nowPlayingBridge: NowPlayingBridge
     private let bridgeScriptSource: String
-
-    private(set) var sinkWebView: WKWebView?
+    private var sinkWebViewDelegate: SinkWebViewDelegate?
 
     var currentTrack: SinkTrack? {
         guard let id = player.currentTrackId else { return nil }
@@ -60,7 +63,6 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         self.bridgeScriptSource = Self.loadBridgeScript()
         super.init()
         seedOfflineFallbackIfNeeded()
-        wireRemoteCommands()
     }
 
     func ensureSinkWebViewLoaded() -> WKWebView {
@@ -70,6 +72,11 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             sinkMessageHandler: self,
             sinkBridgeScriptSource: bridgeScriptSource
         )
+        let delegate = SinkWebViewDelegate(controller: self)
+        self.sinkWebViewDelegate = delegate
+        wv.navigationDelegate = delegate
+        wv.uiDelegate = delegate
+
         self.sinkWebView = wv
         wv.load(URLRequest(url: settings.sinkBaseURL))
         connectionStatus = "Подключение к \(settings.sinkBaseURL.host ?? "Синку")…"
@@ -81,35 +88,28 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         wv.load(URLRequest(url: settings.sinkBaseURL))
     }
 
-    // MARK: - Playback Controls (Native Chrome & Lock Screen → Sink SPA)
+    // MARK: - Playback Controls (Native Chrome → Sink SPA)
 
     func togglePlay() {
-        AudioSessionManager.shared.activatePlaybackSession()
         evalSink("window.__sinkExtension && window.__sinkExtension.togglePlay();")
         player.isPlaying.toggle()
-        syncNowPlayingFromSinkState()
     }
 
     func play() {
-        AudioSessionManager.shared.activatePlaybackSession()
         evalSink("window.__sinkExtension && window.__sinkExtension.play();")
         player.isPlaying = true
-        syncNowPlayingFromSinkState()
     }
 
     func pause() {
         evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
         player.isPlaying = false
-        syncNowPlayingFromSinkState()
     }
 
     func nextTrack() {
-        AudioSessionManager.shared.activatePlaybackSession()
         evalSink("window.__sinkExtension && window.__sinkExtension.nextTrack();")
     }
 
     func prevTrack() {
-        AudioSessionManager.shared.activatePlaybackSession()
         evalSink("window.__sinkExtension && window.__sinkExtension.prevTrack();")
     }
 
@@ -132,37 +132,35 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         let clamped = max(0, seconds)
         player.positionSec = clamped
         evalSink("window.__sinkExtension && window.__sinkExtension.seekTo(\(clamped));")
-        syncNowPlayingFromSinkState()
     }
 
     func playTrack(_ track: SinkTrack, in playlist: SinkPlaylist? = nil) {
-        AudioSessionManager.shared.activatePlaybackSession()
         let queue = playlist?.trackIds.filter { library.tracks[$0]?.isPlayable == true } ?? [track.id]
         player.currentTrackId = track.id
         player.queue = queue
         player.orderedQueue = queue
         player.positionSec = 0
         player.isPlaying = track.isPlayable
-        syncNowPlayingFromSinkState()
 
-        // Navigate Sink SPA to the playlist or library and trigger playback
+        // Navigate Sink SPA to the playlist or library and trigger playback safely
         let wv = ensureSinkWebViewLoaded()
         let route = playlist.map { "/playlist/\($0.id)" } ?? "/library"
-        let escapedTitle = track.title.replacingOccurrences(of: "'", with: "\\'")
+        let payloadJSON = Self.encodeJSArray([route, track.title])
         let js = """
-        (function() {
-          if (window.__sinkExtension) window.__sinkExtension.openRoute('\(route)');
+        (function(args) {
+          var route = args[0], title = args[1];
+          if (window.__sinkExtension) window.__sinkExtension.openRoute(route);
           setTimeout(function() {
             var rows = document.querySelectorAll('[data-track-id], .track-row, li');
             for (var i = 0; i < rows.length; i++) {
-              if ((rows[i].textContent || '').includes('\(escapedTitle)')) {
+              if ((rows[i].textContent || '').includes(title)) {
                 var btn = rows[i].querySelector('button') || rows[i];
                 btn.click();
                 break;
               }
             }
           }, 350);
-        })();
+        })(\(payloadJSON));
         """
         wv.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
     }
@@ -192,9 +190,9 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
 
         // Also trigger inside the embedded Sink SPA so localStorage stays synced
         let wv = ensureSinkWebViewLoaded()
-        let escaped = trimmed.replacingOccurrences(of: "'", with: "\\'")
+        let encodedURL = Self.encodeJSArray([trimmed])
         wv.evaluateJavaScript(
-            "window.__sinkExtension && window.__sinkExtension.triggerImportUrl('\(escaped)');",
+            "window.__sinkExtension && window.__sinkExtension.triggerImportUrl(\(encodedURL)[0]);",
             in: nil,
             in: .page,
             completionHandler: nil
@@ -304,51 +302,16 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         library = SinkLibraryState(playlists: playlists, tracks: tracks)
     }
 
-    // MARK: - Lock Screen Integration
-
-    private func wireRemoteCommands() {
-        nowPlayingBridge.onRemotePlay = { [weak self] in
-            guard let self, self.hasActiveTrack else { return }
-            self.play()
-        }
-        nowPlayingBridge.onRemotePause = { [weak self] in
-            guard let self, self.hasActiveTrack else { return }
-            self.pause()
-        }
-        nowPlayingBridge.onRemoteTogglePlayPause = { [weak self] in
-            guard let self, self.hasActiveTrack else { return }
-            self.togglePlay()
-        }
-        nowPlayingBridge.onRemoteNextTrack = { [weak self] in
-            guard let self, self.hasActiveTrack else { return }
-            self.nextTrack()
-        }
-        nowPlayingBridge.onRemotePreviousTrack = { [weak self] in
-            guard let self, self.hasActiveTrack else { return }
-            self.prevTrack()
-        }
-        nowPlayingBridge.onRemoteSeek = { [weak self] seconds in
-            guard let self, self.hasActiveTrack else { return }
-            self.seek(to: seconds)
-        }
-    }
-
-    private func syncNowPlayingFromSinkState() {
-        guard settings.lockScreenNowPlayingEnabled, let track = currentTrack else { return }
-        nowPlayingBridge.updateNowPlaying(
-            title: track.title,
-            artist: track.artist,
-            album: "Синк · Фоновое воспроизведение",
-            artworkURL: track.artworkUrl.flatMap(URL.init(string:)),
-            isPlaying: player.isPlaying,
-            currentTime: player.positionSec,
-            duration: track.durationSec
-        )
-    }
-
     private func evalSink(_ js: String) {
         let wv = ensureSinkWebViewLoaded()
         wv.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+    }
+
+    private static func encodeJSArray(_ strings: [String]) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: strings),
+              let json = String(data: data, encoding: .utf8)
+        else { return "[]" }
+        return json
     }
 
     private func seedOfflineFallbackIfNeeded() {
@@ -415,7 +378,6 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             }
             if let p = parsed.player {
                 self.player = p
-                self.syncNowPlayingFromSinkState()
             }
         }
     }
@@ -426,5 +388,62 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             return src
         }
         return ""
+    }
+}
+
+/// Handles navigation, OAuth popups (Telegram / Google login), and WebContent process recovery
+/// for the embedded persistent Sink WKWebView.
+@MainActor
+private final class SinkWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDelegate {
+    weak var controller: SinkExtensionController?
+    private var lastTerminationReloadAt: Date = .distantPast
+
+    init(controller: SinkExtensionController) {
+        self.controller = controller
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if ["http", "https", "about", "data", "blob", "javascript"].contains(scheme) {
+            decisionHandler(.allow)
+            return
+        }
+        if scheme == "tg" && UIApplication.shared.canOpenURL(url) {
+            UIApplication.shared.open(url)
+        }
+        decisionHandler(.cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        guard let url = navigationAction.request.url else { return nil }
+        let host = url.host?.lowercased() ?? ""
+        if host.contains("oauth.telegram.org") || host.contains("t.me") || host.contains("accounts.google.com") {
+            webView.load(URLRequest(url: url))
+            return nil
+        }
+        if url.scheme?.hasPrefix("http") == true {
+            controller?.onOpenExternalURLInTab?(url)
+        }
+        return nil
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let now = Date()
+        guard now.timeIntervalSince(lastTerminationReloadAt) > 3.0 else { return }
+        lastTerminationReloadAt = now
+        webView.reload()
     }
 }

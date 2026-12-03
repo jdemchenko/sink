@@ -48,6 +48,10 @@ final class AppCoordinator: ObservableObject {
     private var toastDismissTask: Task<Void, Never>?
 
     init() {
+        // Configure AVAudioSession category ONCE at launch without calling setActive(true),
+        // letting WebKit's GPU process own playback activation & Lock Screen Now Playing cleanly.
+        AudioSessionManager.shared.configureForWebKitPlaybackOnce()
+
         let settings = BrowserSettings()
         let mediaEngine = MediaBackgroundingEngine()
         let nowPlayingBridge = NowPlayingBridge()
@@ -75,9 +79,20 @@ final class AppCoordinator: ObservableObject {
         self.downloadManager = DownloadManager()
         self.sinkExtension = sinkExtension
 
+        tabManager.coordinator = self
+        sinkExtension.onOpenExternalURLInTab = { [weak self] url in
+            self?.isSinkExtensionPresented = false
+            self?.tabManager.createTab(url: url, isPrivate: false, select: true)
+        }
+
         wireObservers()
-        Task {
-            _ = await contentBlocker.prepareRuleListIfNeeded()
+        Task { [weak self] in
+            guard let self else { return }
+            _ = await self.contentBlocker.prepareRuleListIfNeeded()
+            self.webViewFactory.applyContentBlockerState(
+                enabled: self.settings.trackerBlockingEnabled,
+                to: self.tabManager.allActiveWebViews
+            )
         }
     }
 
@@ -86,12 +101,16 @@ final class AppCoordinator: ObservableObject {
             self?.tabManager.updateMediaIndicator(for: webView, isPlaying: isPlaying)
         }
 
-        // Propagate Background Audio settings changes live to all open WKWebViews
+        // Propagate Background Audio & Content Blocker settings live to open WKWebViews
         settings.objectWillChange
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.mediaEngine.pushSettings(self.settings, to: self.allWebViewsIncludingSink)
+                self.webViewFactory.applyContentBlockerState(
+                    enabled: self.settings.trackerBlockingEnabled,
+                    to: self.tabManager.allActiveWebViews
+                )
             }
             .store(in: &cancellables)
     }
@@ -106,15 +125,16 @@ final class AppCoordinator: ObservableObject {
 
     func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
+        case .inactive:
+            // Snapshot playing elements before iOS transitions to background/lock screen (Brave PR #40830).
+            mediaEngine.handleWillResignActive(settings: settings, webViews: allWebViewsIncludingSink)
         case .background:
             tabManager.currentTab.captureSnapshot()
             mediaEngine.handleDidEnterBackground(settings: settings, webViews: allWebViewsIncludingSink)
         case .active:
-            if settings.backgroundAudioEnabled && (sinkExtension.player.isPlaying || nowPlayingBridge.latestMedia?.isPlaying == true) {
-                AudioSessionManager.shared.activatePlaybackSession()
-            }
-        case .inactive:
-            break
+            // Never call AVAudioSession.setActive(true) on unlock — that steals audio focus from WebKit GPU.
+            // Instead guard against any spurious WebKit pause during the lock -> unlock transition.
+            mediaEngine.handleDidBecomeActive(settings: settings, webViews: allWebViewsIncludingSink)
         @unknown default:
             break
         }

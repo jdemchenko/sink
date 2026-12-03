@@ -15,7 +15,10 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 }
 
 /// Manages Brave-class all-frames media backgrounding (`forMainFrameOnly: false`, `.page` world)
-/// and PR #40830-style background-transition resume guards across all active WKWebViews.
+/// and PR #40830-style background/foreground transition resume guards across all active WKWebViews.
+///
+/// Important: never calls `AVAudioSession.setActive(true)` during playback — WebKit's out-of-process
+/// GPU audio session (`com.apple.WebKit.GPU`) owns playback and Lock Screen Now Playing natively.
 @MainActor
 final class MediaBackgroundingEngine {
     static let mediaBridgeHandlerName = "sinkMediaBridge"
@@ -76,16 +79,38 @@ final class MediaBackgroundingEngine {
         }
     }
 
-    /// Mirrors Brave PR #40830: when the app transitions to background / lock screen,
-    /// ensure AVAudioSession is active and re-nudge any playing `<video>` after 250ms & 700ms.
-    func handleDidEnterBackground(settings: BrowserSettings, webViews: [WKWebView]) {
+    /// Mirrors Brave PR #40830 (`sceneWillResignActive`): snapshot which `<video>`/`<audio>` elements
+    /// are currently playing BEFORE iOS suspends the scene so the background guard knows what to keep alive.
+    func handleWillResignActive(settings: BrowserSettings, webViews: [WKWebView]) {
         guard settings.backgroundAudioEnabled else { return }
-        AudioSessionManager.shared.activatePlaybackSession()
+        let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.prepareForBackground();"
+        for webView in webViews {
+            webView.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+        }
+    }
 
-        guard settings.backgroundResumeGuard250ms else { return }
+    /// Mirrors Brave PR #40830 (`sceneDidEnterBackground`): gently nudge any playing `<video>` that
+    /// WebKit C++ auto-paused after 250ms & 700ms without stealing `AVAudioSession` from WebKit GPU.
+    func handleDidEnterBackground(settings: BrowserSettings, webViews: [WKWebView]) {
+        guard settings.backgroundAudioEnabled, settings.backgroundResumeGuard250ms else { return }
         let resumeJS = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.resumeAfterBackground();"
 
         for delayMs in [250, 700] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
+                for webView in webViews {
+                    webView.evaluateJavaScript(resumeJS, in: nil, in: .page, completionHandler: nil)
+                }
+            }
+        }
+    }
+
+    /// Guards the lock -> unlock (`sceneDidBecomeActive`) transition: if WebKit C++ emitted a
+    /// spurious pause while returning from background, resume immediately without touching AVAudioSession.
+    func handleDidBecomeActive(settings: BrowserSettings, webViews: [WKWebView]) {
+        guard settings.backgroundAudioEnabled, settings.preventWebKitAutoPause else { return }
+        let resumeJS = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.resumeAfterForeground();"
+
+        for delayMs in [80, 350] {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
                 for webView in webViews {
                     webView.evaluateJavaScript(resumeJS, in: nil, in: .page, completionHandler: nil)

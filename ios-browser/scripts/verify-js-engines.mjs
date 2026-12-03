@@ -105,89 +105,131 @@ try {
   assert.equal(visChild.state, 'visible')
   assert.equal(visChild.hidden, false)
 
-  // 2. visibilitychange capture suppression
-  const visEventReachedSite = await page.evaluate(() => {
-    let seen = false
+  // 2. visibilitychange capture suppression, while pagehide is NOT blocked (BFCache/SPA safe)
+  const eventChecks = await page.evaluate(() => {
+    let visSeen = false
+    let pagehideSeen = false
     document.addEventListener('visibilitychange', () => {
-      seen = true
+      visSeen = true
+    })
+    window.addEventListener('pagehide', () => {
+      pagehideSeen = true
     })
     document.dispatchEvent(new Event('visibilitychange'))
-    return seen
+    window.dispatchEvent(new Event('pagehide'))
+    return { visSeen, pagehideSeen }
   })
-  assert.equal(visEventReachedSite, false, 'visibilitychange must be blocked from site listeners')
+  assert.equal(eventChecks.visSeen, false, 'visibilitychange must be blocked from site listeners')
+  assert.equal(eventChecks.pagehideSeen, true, 'pagehide must NOT be blocked')
 
-  // 3. WebKit C++ pause guard vs explicit user pause
-  const pauseGuardResult = await page.evaluate(() => {
+  // 3. PiP webkitpresentationmodechanged blocking
+  const pipBlocked = await page.evaluate(() => {
     const v = document.getElementById('vid')
-    let playInvocations = 0
-    // Spy on native prototype play before script or simulate via play event + native pause event
-    const origPlay = v.play.bind(v)
-    // Start playback
-    v.play().catch(() => {})
-    v.dispatchEvent(new Event('playing'))
-
-    // Simulate WebKit C++ PlatformMediaSession::EnteringBackground firing 'pause' WITHOUT JS .pause()
-    let resumedByGuard = false
-    const origProtoPlay = HTMLMediaElement.prototype.play
-    // Track play attempts by listening for 'play' or intercepting; since MediaBackgroundingScript cached originalPlay,
-    // verify that dispatching 'pause' triggers an immediate play attempt (in Chromium without src it rejects,
-    // so we check resumeAttempts behavior by testing userPause vs non-user pause via custom spy in fresh context).
+    let seen = false
     v.addEventListener('webkitpresentationmodechanged', () => {
-      resumedByGuard = true // should NOT run because PiP guard stops propagation
+      seen = true
     })
     v.dispatchEvent(new Event('webkitpresentationmodechanged'))
-    return { pipBlocked: !resumedByGuard }
+    return !seen
   })
-  assert.equal(pauseGuardResult.pipBlocked, true, 'webkitpresentationmodechanged must be blocked')
+  assert.equal(pipBlocked, true, 'webkitpresentationmodechanged must be blocked')
 
-  // Verify WebKit C++ pause auto-resume directly with a controlled HTMLMediaElement spy before script injection
+  // 4. Device transition scenarios:
+  //    a) Foreground playback + native pause outside transition window -> stays paused (no fight!)
+  //    b) Lock / background transition (`prepareForBackground` + WebKit C++ pause) -> auto-resumes!
+  //    c) Unlock / foreground transition (`resumeAfterForeground` + WebKit C++ pause) -> auto-resumes!
+  //    d) Explicit JS `.pause()` / `userPause()` -> NEVER overridden!
   const page2 = await context.newPage()
   await page2.addInitScript(() => {
     window.__playCalls = 0
     window.__pauseCalls = 0
     HTMLMediaElement.prototype.play = function () {
       window.__playCalls += 1
-      this.__mockPaused = false
+      Object.defineProperty(this, 'paused', { configurable: true, get: () => false })
       this.dispatchEvent(new Event('playing'))
       return Promise.resolve()
     }
     HTMLMediaElement.prototype.pause = function () {
       window.__pauseCalls += 1
-      this.__mockPaused = true
+      Object.defineProperty(this, 'paused', { configurable: true, get: () => true })
       this.dispatchEvent(new Event('pause'))
     }
   })
   await page2.addInitScript({ content: mediaScript })
   await page2.goto('data:text/html;charset=utf-8,' + encodeURIComponent('<html><body><video id="v"></video></body></html>'))
 
-  const webkitPauseCheck = await page2.evaluate(() => {
+  const transitionCheck = await page2.evaluate(() => {
     const v = document.getElementById('v')
+
+    // Start playing
     v.play() // playCalls = 1
     const afterStart = window.__playCalls
 
-    // Simulate WebKit C++ pausing video in background (fires 'pause' without calling v.pause())
+    // Outside any lock/unlock transition window: native pause (e.g. Lock Screen tap 5s later or AirPods out)
+    Object.defineProperty(v, 'paused', { configurable: true, get: () => true })
     v.dispatchEvent(new Event('pause'))
-    const afterWebKitBackgroundPause = window.__playCalls
+    const afterNativePauseOutsideTransition = window.__playCalls // must stay 1
 
-    // Simulate explicit user pause (JS .pause() or lock-screen userPause)
-    window.__sinkBrowserMediaGuard.userPause()
-    const afterUserPause = window.__playCalls
+    // Resume playing
+    v.play() // playCalls = 2
 
-    return { afterStart, afterWebKitBackgroundPause, afterUserPause }
+    // Lock screen / background transition (`sceneWillResignActive` -> `prepareForBackground`)
+    window.__sinkBrowserMediaGuard.prepareForBackground()
+    Object.defineProperty(v, 'paused', { configurable: true, get: () => true })
+    v.dispatchEvent(new Event('pause')) // WebKit C++ PlatformMediaSession::EnteringBackground
+    const afterBackgroundWebKitPause = window.__playCalls // must auto-resume -> 3
+
+    // Unlock / foreground transition (`sceneDidBecomeActive` -> `resumeAfterForeground`)
+    Object.defineProperty(v, 'paused', { configurable: true, get: () => true })
+    window.__sinkBrowserMediaGuard.resumeAfterForeground()
+    const afterUnlockResume = window.__playCalls // must resume -> 4
+
+    // Explicit user pause via JS
+    v.pause()
+    const afterExplicitJsPause = window.__playCalls // must stay 4
+
+    // Even if resumeAfterBackground runs after explicit user pause, must stay paused!
+    window.__sinkBrowserMediaGuard.resumeAfterBackground()
+    const afterBgFollowingUserPause = window.__playCalls // must stay 4
+
+    return {
+      afterStart,
+      afterNativePauseOutsideTransition,
+      afterBackgroundWebKitPause,
+      afterUnlockResume,
+      afterExplicitJsPause,
+      afterBgFollowingUserPause,
+    }
   })
-  assert.equal(webkitPauseCheck.afterStart, 1)
+
+  assert.equal(transitionCheck.afterStart, 1)
   assert.equal(
-    webkitPauseCheck.afterWebKitBackgroundPause,
-    2,
-    'WebKit C++ background pause MUST trigger immediate original play() resume',
+    transitionCheck.afterNativePauseOutsideTransition,
+    1,
+    'Native pause outside lock/unlock transition window must be respected on first tap',
   )
   assert.equal(
-    webkitPauseCheck.afterUserPause,
-    2,
-    'Explicit userPause MUST NOT be overridden by anti-pause guard',
+    transitionCheck.afterBackgroundWebKitPause,
+    3,
+    'WebKit C++ background pause during lock transition MUST trigger immediate resume',
+  )
+  assert.equal(
+    transitionCheck.afterUnlockResume,
+    4,
+    'Unlock transition MUST resume media if WebKit paused it during foregrounding',
+  )
+  assert.equal(
+    transitionCheck.afterExplicitJsPause,
+    4,
+    'Explicit JS pause MUST NOT be overridden',
+  )
+  assert.equal(
+    transitionCheck.afterBgFollowingUserPause,
+    4,
+    'Background resume guard MUST NOT unpause media that the user explicitly paused',
   )
 
-  // 4. Find-in-Page test
+  // 5. Find-in-Page test
   const findRes = await page.evaluate(() => {
     const first = window.__sinkFindInPage.find('музыка')
     const second = window.__sinkFindInPage.next()
@@ -200,7 +242,7 @@ try {
   assert.deepEqual(findRes.wrapped, { total: 2, current: 1 })
   assert.deepEqual(findRes.cleared, { total: 0, current: 0 })
 
-  // 5. SinkBridgeScript test
+  // 6. SinkBridgeScript test
   const page3 = await context.newPage()
   await page3.addInitScript(() => {
     window.__sinkMsgs = []

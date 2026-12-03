@@ -1,97 +1,34 @@
 import AVFoundation
 import Foundation
 
+/// Configures the host app's `AVAudioSession` category ONCE at launch for background playback
+/// compatibility, WITHOUT calling `setActive(true)` or `.longFormAudio` during WebKit playback.
+///
+/// Why: On iOS, `WKWebView` renders and plays media inside the out-of-process `com.apple.WebKit.GPU`
+/// daemon, which manages its own `AVAudioSession` and `MPNowPlayingInfoCenter`. Calling
+/// `AVAudioSession.sharedInstance().setActive(true)` (especially with `.longFormAudio`) from the
+/// host UI process while WebKit is playing preempts/interrupts WebKit's GPU audio session and
+/// causes immediate auto-pauses in foreground and right after unlocking the phone.
 @MainActor
 final class AudioSessionManager {
     static let shared = AudioSessionManager()
 
-    var onShouldPauseForRouteChange: (() -> Void)?
-    var onInterruptionBegan: (() -> Void)?
-    var onInterruptionEndedShouldResume: (() -> Void)?
+    private var hasConfiguredCategory = false
 
-    private var isConfigured = false
+    private init() {}
 
-    private init() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleInterruption(_:)),
-            name: AVAudioSession.interruptionNotification,
-            object: AVAudioSession.sharedInstance()
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleRouteChange(_:)),
-            name: AVAudioSession.routeChangeNotification,
-            object: AVAudioSession.sharedInstance()
-        )
-    }
+    /// Call once at app launch so iOS treats the app as playback-capable (respecting `UIBackgroundModes: audio`
+    /// and playing audio even when the hardware silent switch is enabled) while letting WebKit GPU
+    /// exclusively own audio session activation/deactivation and interruptions.
+    func configureForWebKitPlaybackOnce() {
+        guard !hasConfiguredCategory else { return }
+        hasConfiguredCategory = true
 
-    func activatePlaybackSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            // `.playback` automatically routes to speaker, Bluetooth A2DP, and AirPlay
-            // and permits audio while the device is locked (with UIBackgroundModes: audio).
-            if !isConfigured {
-                try session.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
-                isConfigured = true
-            }
-            try session.setActive(true)
+            try session.setCategory(.playback, mode: .default, options: [])
         } catch {
-            // Fallback without longFormAudio if unavailable
-            do {
-                try session.setCategory(.playback, mode: .default, options: [])
-                try session.setActive(true)
-                isConfigured = true
-            } catch {
-                print("[AudioSessionManager] Failed to activate playback session: \(error)")
-            }
-        }
-    }
-
-    func deactivateIfIdle() {
-        do {
-            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        } catch {
-            // Non-fatal if WebKit holds an active media stream
-        }
-    }
-
-    @objc private func handleInterruption(_ notification: Notification) {
-        guard
-            let info = notification.userInfo,
-            let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-            let type = AVAudioSession.InterruptionType(rawValue: rawType)
-        else { return }
-
-        Task { @MainActor in
-            switch type {
-            case .began:
-                self.onInterruptionBegan?()
-            case .ended:
-                let rawOptions = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-                let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
-                if options.contains(.shouldResume) {
-                    self.activatePlaybackSession()
-                    self.onInterruptionEndedShouldResume?()
-                }
-            @unknown default:
-                break
-            }
-        }
-    }
-
-    @objc private func handleRouteChange(_ notification: Notification) {
-        guard
-            let info = notification.userInfo,
-            let rawReason = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
-            let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason)
-        else { return }
-
-        // Pause cleanly when headphones/AirPods disconnect (expected iOS media UX)
-        if reason == .oldDeviceUnavailable {
-            Task { @MainActor in
-                self.onShouldPauseForRouteChange?()
-            }
+            print("[AudioSessionManager] Category configuration note: \(error)")
         }
     }
 }

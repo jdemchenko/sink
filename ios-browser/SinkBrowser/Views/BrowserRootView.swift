@@ -21,8 +21,22 @@ struct BrowserRootView: View {
         tabManager.currentTab
     }
 
+    private var shouldHostSinkInBackground: Bool {
+        sink.sinkWebView != nil && !(coordinator.isSinkExtensionPresented && sink.selectedTab == .webApp)
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
+            // Persistent keep-alive host for Sink's WKWebView behind the opaque browser chrome.
+            // Keeps a full viewport frame at opacity 1.0 attached to UIWindow whenever the user is NOT
+            // viewing the "Веб-Синк" tab, so iOS WebKit never suspends/pauses Sink's audio or YouTube iframe.
+            if shouldHostSinkInBackground {
+                SinkBackgroundHostView(sink: sink)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .zIndex(-1)
+            }
+
             VStack(spacing: 0) {
                 AddressBarView(
                     tab: currentTab,
@@ -31,44 +45,13 @@ struct BrowserRootView: View {
                     isEditing: $isEditingAddress
                 )
 
-                ZStack(alignment: .top) {
-                    if currentTab.isStartPage {
-                        StartPageView(coordinator: coordinator, onFocusAddressBar: {
-                            addressText = ""
-                            isEditingAddress = true
-                        })
-                    } else {
-                        WebViewContainer(tab: currentTab, coordinator: coordinator)
-                            .id(currentTab.id)
-                    }
-
-                    if let err = currentTab.lastError, !currentTab.isStartPage {
-                        pageErrorBanner(err)
-                    }
-
-                    if isEditingAddress {
-                        OmnibarSuggestionsOverlay(
-                            query: addressText,
-                            coordinator: coordinator,
-                            onSelectURL: { url in
-                                isEditingAddress = false
-                                tabManager.load(url: url)
-                            },
-                            onSearchQuery: { query in
-                                isEditingAddress = false
-                                tabManager.load(input: query)
-                            },
-                            onDismiss: {
-                                isEditingAddress = false
-                            }
-                        )
-                    }
-
-                    if coordinator.isFindInPageActive {
-                        FindInPageBar(coordinator: coordinator)
-                            .transition(.move(edge: .top).combined(with: .opacity))
-                    }
-                }
+                ActiveTabViewportView(
+                    tab: currentTab,
+                    coordinator: coordinator,
+                    addressText: $addressText,
+                    isEditingAddress: $isEditingAddress
+                )
+                .id(currentTab.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if settings.showFloatingSinkMiniPlayer && sink.hasActiveTrack && !isEditingAddress {
@@ -91,14 +74,8 @@ struct BrowserRootView: View {
                     isSinkPlaying: sink.player.isPlaying
                 )
             }
-
-            // Hidden keep-alive host for Sink's persistent audio WKWebView when sheet is closed
-            if !coordinator.isSinkExtensionPresented, sink.sinkWebView != nil {
-                SinkBackgroundHostView(sink: sink)
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
-            }
+            .background(Color(uiColor: .systemBackground))
+            .zIndex(0)
 
             if let toast = coordinator.toastMessage {
                 Text(toast)
@@ -110,17 +87,13 @@ struct BrowserRootView: View {
                     .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
                     .padding(.bottom, 74)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(10)
             }
         }
         .onChange(of: tabManager.selectedTabID) { _ in
             syncAddressTextFromCurrentTab()
             if coordinator.isFindInPageActive {
                 coordinator.closeFindInPage()
-            }
-        }
-        .onChange(of: currentTab.url) { _ in
-            if !isEditingAddress {
-                syncAddressTextFromCurrentTab()
             }
         }
         .sheet(isPresented: $coordinator.isTabSwitcherPresented) {
@@ -186,6 +159,66 @@ struct BrowserRootView: View {
     private func syncAddressTextFromCurrentTab() {
         addressText = currentTab.url?.absoluteString ?? ""
     }
+}
+
+/// Directly observes `BrowserTab` so navigation transitions (`isStartPage`, `url`, `lastError`)
+/// immediately swap between `StartPageView` and `WebViewContainer` on every tap or redirect.
+private struct ActiveTabViewportView: View {
+    @ObservedObject var tab: BrowserTab
+    @ObservedObject var coordinator: AppCoordinator
+    @Binding var addressText: String
+    @Binding var isEditingAddress: Bool
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if tab.isStartPage {
+                StartPageView(coordinator: coordinator, onFocusAddressBar: {
+                    addressText = ""
+                    isEditingAddress = true
+                })
+            } else {
+                WebViewContainer(tab: tab, coordinator: coordinator)
+                    .id(tab.id)
+            }
+
+            if let err = tab.lastError, !tab.isStartPage {
+                pageErrorBanner(err)
+            }
+
+            if isEditingAddress {
+                OmnibarSuggestionsOverlay(
+                    query: addressText,
+                    coordinator: coordinator,
+                    onSelectURL: { url in
+                        isEditingAddress = false
+                        coordinator.tabManager.load(url: url, in: tab)
+                    },
+                    onSearchQuery: { query in
+                        isEditingAddress = false
+                        coordinator.tabManager.load(input: query, in: tab)
+                    },
+                    onDismiss: {
+                        isEditingAddress = false
+                    }
+                )
+            }
+
+            if coordinator.isFindInPageActive {
+                FindInPageBar(coordinator: coordinator)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .onChange(of: tab.url) { newURL in
+            if !isEditingAddress {
+                addressText = newURL?.absoluteString ?? ""
+            }
+        }
+        .onAppear {
+            if !isEditingAddress {
+                addressText = tab.url?.absoluteString ?? ""
+            }
+        }
+    }
 
     private func pageErrorBanner(_ message: String) -> some View {
         VStack(spacing: 12) {
@@ -200,15 +233,19 @@ struct BrowserRootView: View {
                 .multilineTextAlignment(.center)
             HStack(spacing: 12) {
                 Button("Повторить") {
-                    currentTab.lastError = nil
-                    currentTab.webView?.reload()
+                    tab.lastError = nil
+                    if let url = tab.url {
+                        tab.webView?.load(URLRequest(url: url))
+                    } else {
+                        tab.webView?.reload()
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(SinkTheme.teal)
 
                 Button("На стартовую") {
-                    currentTab.lastError = nil
-                    currentTab.url = nil
+                    tab.returnToStartPage()
+                    addressText = ""
                 }
                 .buttonStyle(.bordered)
             }
@@ -219,13 +256,15 @@ struct BrowserRootView: View {
     }
 }
 
-/// Keeps Sink's WKWebView attached to the active UIWindow hierarchy off-screen when the extension sheet
-/// is dismissed so iOS WebKit does not suspend its audio/YouTube iframe while browsing other tabs.
+/// Keeps Sink's `WKWebView` attached to the active `UIWindow` hierarchy with a real viewport size
+/// behind the browser chrome whenever the "Веб-Синк" tab isn't visible, preventing iOS WebKit
+/// from suspending or auto-pausing Sink's audio/YouTube iframe.
 private struct SinkBackgroundHostView: UIViewRepresentable {
     @ObservedObject var sink: SinkExtensionController
 
     func makeUIView(context: Context) -> UIView {
-        let host = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let host = UIView(frame: UIScreen.main.bounds)
+        host.backgroundColor = .clear
         attach(to: host)
         return host
     }
@@ -236,8 +275,13 @@ private struct SinkBackgroundHostView: UIViewRepresentable {
 
     private func attach(to host: UIView) {
         guard let wv = sink.sinkWebView, wv.superview !== host else { return }
-        wv.translatesAutoresizingMaskIntoConstraints = true
-        wv.frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        wv.translatesAutoresizingMaskIntoConstraints = false
         host.addSubview(wv)
+        NSLayoutConstraint.activate([
+            wv.topAnchor.constraint(equalTo: host.topAnchor),
+            wv.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+            wv.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            wv.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+        ])
     }
 }

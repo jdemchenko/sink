@@ -9,6 +9,8 @@ final class TabManager: ObservableObject {
     @Published var selectedTabID: UUID
     @Published private(set) var recentlyClosed: [ClosedTabRecord] = []
 
+    weak var coordinator: AppCoordinator?
+
     private let factory: BrowserWebViewFactory
     private let settings: BrowserSettings
     let httpsPolicy = HTTPSUpgradePolicy()
@@ -130,13 +132,28 @@ final class TabManager: ObservableObject {
         createTab(url: last.url, isPrivate: false, select: true)
     }
 
-    func ensureWebView(for tab: BrowserTab) -> WKWebView {
-        if let existing = tab.webView { return existing }
+    func ensureWebView(for tab: BrowserTab, app: AppCoordinator? = nil) -> WKWebView {
+        if let existing = tab.webView {
+            if existing.navigationDelegate == nil, let resolvedApp = app ?? coordinator {
+                let delegate = TabWebViewDelegate(tab: tab, app: resolvedApp)
+                tab.delegateRetention = delegate
+                existing.navigationDelegate = delegate
+                existing.uiDelegate = delegate
+            }
+            return existing
+        }
+
         let wv = factory.makeBrowserWebView(
             isPrivate: tab.isPrivate,
             isDesktopMode: tab.isDesktopMode,
             settings: settings
         )
+        if let resolvedApp = app ?? coordinator {
+            let delegate = TabWebViewDelegate(tab: tab, app: resolvedApp)
+            tab.delegateRetention = delegate
+            wv.navigationDelegate = delegate
+            wv.uiDelegate = delegate
+        }
         tab.attachWebView(wv)
         return wv
     }
@@ -160,6 +177,7 @@ final class TabManager: ObservableObject {
         }
         target.lastError = nil
         target.url = finalURL
+        target.isStartPage = false
         target.isSecureHTTPS = finalURL.scheme?.lowercased() == "https"
         target.detectedMusicLink = MusicLinkDetector.detect(url: finalURL)
 

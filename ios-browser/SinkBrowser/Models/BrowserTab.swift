@@ -8,6 +8,7 @@ final class BrowserTab: ObservableObject, Identifiable {
     let isPrivate: Bool
 
     @Published var url: URL?
+    @Published var isStartPage: Bool
     @Published var title: String
     @Published var isLoading: Bool = false
     @Published var estimatedProgress: Double = 0
@@ -22,11 +23,9 @@ final class BrowserTab: ObservableObject, Identifiable {
 
     /// Backed by a dedicated WKWebView once the tab navigates off the Start Page.
     var webView: WKWebView?
+    /// Strongly retains the tab's WKNavigationDelegate / WKUIDelegate for the full lifetime of `webView`.
+    var delegateRetention: AnyObject?
     private var observations: [NSKeyValueObservation] = []
-
-    var isStartPage: Bool {
-        url == nil
-    }
 
     var displayHost: String {
         guard let url else { return "Новая вкладка" }
@@ -36,6 +35,7 @@ final class BrowserTab: ObservableObject, Identifiable {
     init(id: UUID = UUID(), url: URL? = nil, title: String = "Новая вкладка", isPrivate: Bool = false, isDesktopMode: Bool = false) {
         self.id = id
         self.url = url
+        self.isStartPage = (url == nil)
         self.title = title
         self.isPrivate = isPrivate
         self.isDesktopMode = isDesktopMode
@@ -60,9 +60,12 @@ final class BrowserTab: ObservableObject, Identifiable {
         observations.append(wv.observe(\.url, options: [.new]) { [weak self] webView, _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.url = webView.url
-                self.isSecureHTTPS = webView.url?.scheme?.lowercased() == "https"
-                self.detectedMusicLink = MusicLinkDetector.detect(url: webView.url)
+                // Never overwrite a valid loading URL with transient `nil` or `about:blank` during redirects/process swaps.
+                guard let newURL = webView.url, newURL.absoluteString != "about:blank" else { return }
+                self.url = newURL
+                self.isStartPage = false
+                self.isSecureHTTPS = newURL.scheme?.lowercased() == "https"
+                self.detectedMusicLink = MusicLinkDetector.detect(url: newURL)
             }
         })
 
@@ -91,8 +94,19 @@ final class BrowserTab: ObservableObject, Identifiable {
         })
     }
 
+    func returnToStartPage() {
+        webView?.stopLoading()
+        lastError = nil
+        url = nil
+        isStartPage = true
+        isLoading = false
+        estimatedProgress = 0
+        detectedMusicLink = nil
+        title = "Новая вкладка"
+    }
+
     func captureSnapshot() {
-        guard let webView, !isStartPage else { return }
+        guard let webView, !isStartPage, webView.window != nil, webView.bounds.width > 1 else { return }
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = false
         webView.takeSnapshot(with: config) { [weak self] image, _ in
@@ -105,8 +119,11 @@ final class BrowserTab: ObservableObject, Identifiable {
 
     func tearDown() {
         observations.removeAll()
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
         webView?.stopLoading()
         webView = nil
+        delegateRetention = nil
     }
 }
 

@@ -672,6 +672,7 @@ private struct SinkYouTubeSignInWebView: UIViewRepresentable {
 
         let webView = WKWebView(frame: UIScreen.main.bounds, configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.load(URLRequest(url: Self.signInURL))
         return webView
@@ -679,7 +680,7 @@ private struct SinkYouTubeSignInWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         @Binding var isLoading: Bool
         let onSignedIn: () -> Void
         private var didCompleteSignIn = false
@@ -689,12 +690,38 @@ private struct SinkYouTubeSignInWebView: UIViewRepresentable {
             self.onSignedIn = onSignedIn
         }
 
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            // Keep Google OAuth / 2FA / account-picker target="_blank" flows inside this sheet.
+            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+                webView.load(URLRequest(url: url))
+            }
+            return nil
+        }
+
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            isLoading = true
+            DispatchQueue.main.async {
+                self.isLoading = true
+            }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            isLoading = false
+            DispatchQueue.main.async {
+                self.isLoading = false
+            }
+            checkSignedInCookiesIfOnYouTube(webView)
+            // YouTube sometimes finalizes auth cookies slightly after initial m.youtube.com paint.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self, weak webView] in
+                guard let self, let webView, !self.didCompleteSignIn else { return }
+                self.checkSignedInCookiesIfOnYouTube(webView)
+            }
+        }
+
+        private func checkSignedInCookiesIfOnYouTube(_ webView: WKWebView) {
             guard !didCompleteSignIn else { return }
             let host = webView.url?.host?.lowercased() ?? ""
             guard host == "m.youtube.com" || host == "www.youtube.com" || host == "youtube.com" else {
@@ -716,11 +743,15 @@ private struct SinkYouTubeSignInWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            isLoading = false
+            DispatchQueue.main.async {
+                self.isLoading = false
+            }
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            isLoading = false
+            DispatchQueue.main.async {
+                self.isLoading = false
+            }
         }
     }
 }

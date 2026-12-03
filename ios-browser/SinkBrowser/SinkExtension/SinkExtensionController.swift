@@ -46,6 +46,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     private let nowPlayingBridge: NowPlayingBridge
     private let bridgeScriptSource: String
     private var sinkWebViewDelegate: SinkWebViewDelegate?
+    private var youtubeAccountWebViewDelegate: YouTubeAccountWebViewDelegate?
     private var isWebViewPageReady: Bool = false
     private var pendingJSCommands: [String] = []
     private var optimisticPlayerGuardUntil: Date = .distantPast
@@ -1181,6 +1182,9 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 isDesktopMode: false,
                 settings: settings
             )
+            let delegate = YouTubeAccountWebViewDelegate(controller: self)
+            youtubeAccountWebViewDelegate = delegate
+            wv.navigationDelegate = delegate
             youtubeAccountWebView = wv
         }
 
@@ -1226,10 +1230,23 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         }
     }
 
+    fileprivate func recoverYouTubeAccountWebViewAfterTermination() {
+        guard isPlayingViaYouTubeAccount,
+              let trackId = accountPlaybackTrackId,
+              let videoId = accountPlaybackVideoId,
+              !videoId.isEmpty,
+              let wv = youtubeAccountWebView,
+              let url = URL(string: "https://m.youtube.com/watch?v=\(videoId)&playsinline=1")
+        else { return }
+        accountPlaybackDidStart = false
+        wv.load(URLRequest(url: url))
+        startAccountPlaybackPolling(for: trackId, videoId: videoId)
+    }
+
     private func controlYouTubeAccountWebView(play: Bool) {
         guard let wv = youtubeAccountWebView else { return }
         let js = play
-            ? "(function(){var v=document.querySelector('video');if(v){v.muted=false;v.play&&v.play().catch(function(){});}})();"
+            ? "(function(){window.__sinkBrowserMediaGuard&&window.__sinkBrowserMediaGuard.armTrackSwitchPlayback&&window.__sinkBrowserMediaGuard.armTrackSwitchPlayback();var v=document.querySelector('video');if(v){v.muted=false;v.play&&v.play().catch(function(){});}})();"
             : "(function(){window.__sinkBrowserMediaGuard&&window.__sinkBrowserMediaGuard.markUserPause&&window.__sinkBrowserMediaGuard.markUserPause();var v=document.querySelector('video');if(v&&v.pause){v.pause();}})();"
         wv.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
     }
@@ -1245,7 +1262,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         accountPlaybackPollTask = Task { @MainActor [weak self] in
             var polls = 0
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
+                let intervalNs: UInt64 = (self?.player.isPlaying == true) ? 500_000_000 : 1_500_000_000
+                try? await Task.sleep(nanoseconds: intervalNs)
                 guard !Task.isCancelled, let self else { return }
                 guard self.isPlayingViaYouTubeAccount,
                       self.accountPlaybackTrackId == trackId,
@@ -1271,8 +1289,13 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                   if (\(wantsPlay ? "true" : "false") && v.paused && !v.ended) {
                     try { v.muted = false; } catch (_) {}
                     try { v.play().catch(function(){}); } catch (_) {}
-                    var bigPlay = document.querySelector('.ytp-large-play-button, .player-control-play-pause-icon, button[aria-label*="Play" i], button[aria-label*="Воспроизвести" i]');
-                    if (bigPlay && !v.currentTime) { try { bigPlay.click(); } catch (_) {} }
+                    if (!v.currentTime && !window.__sinkAccountClickedBigPlay) {
+                      var bigPlay = document.querySelector('.ytp-large-play-button, button[aria-label*="Play" i], button[aria-label*="Воспроизвести" i]');
+                      if (bigPlay) {
+                        window.__sinkAccountClickedBigPlay = true;
+                        try { bigPlay.click(); } catch (_) {}
+                      }
+                    }
                   }
                   return {
                     found: true,
@@ -1299,8 +1322,12 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                         let paused = dict["paused"] as? Bool ?? true
                         let ended = dict["ended"] as? Bool ?? false
 
+                        var needsNowPlayingSync = false
                         if !paused && currentTime > 0.2 {
-                            self.accountPlaybackDidStart = true
+                            if !self.accountPlaybackDidStart {
+                                self.accountPlaybackDidStart = true
+                                needsNowPlayingSync = true
+                            }
                         }
                         self.player.positionSec = currentTime
                         if duration > 0, var t = self.library.tracks[trackId], t.durationSec <= 0 {
@@ -1311,6 +1338,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                                 playlists: self.library.playlists,
                                 tracks: updatedTracks
                             )
+                            needsNowPlayingSync = true
                         }
                         if ended && self.accountPlaybackDidStart {
                             self.nextTrack()
@@ -1320,7 +1348,11 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                             // flips `player.isPlaying = false` before MediaBackgroundingScript resumes.
                             if !paused || UIApplication.shared.applicationState == .active {
                                 self.player.isPlaying = !paused
+                                needsNowPlayingSync = true
                             }
+                        }
+                        if needsNowPlayingSync {
+                            self.syncNativeNowPlaying(force: true)
                         }
                     }
                 }
@@ -1505,5 +1537,23 @@ private final class SinkWebViewDelegate: NSObject, WKNavigationDelegate, WKUIDel
         guard now.timeIntervalSince(lastTerminationReloadAt) > 3.0 else { return }
         lastTerminationReloadAt = now
         controller?.reloadSinkWebView()
+    }
+}
+
+/// Recovers the signed-in first-party YouTube 18+ WebView if iOS terminates its WebContent process.
+@MainActor
+private final class YouTubeAccountWebViewDelegate: NSObject, WKNavigationDelegate {
+    weak var controller: SinkExtensionController?
+    private var lastTerminationReloadAt: Date = .distantPast
+
+    init(controller: SinkExtensionController) {
+        self.controller = controller
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let now = Date()
+        guard now.timeIntervalSince(lastTerminationReloadAt) > 3.0 else { return }
+        lastTerminationReloadAt = now
+        controller?.recoverYouTubeAccountWebViewAfterTermination()
     }
 }

@@ -116,6 +116,36 @@ final class AppCoordinator: ObservableObject {
             self?.tabManager.updateMediaIndicator(for: webView, isPlaying: isPlaying)
         }
 
+        // Route Lock Screen / Control Center / AirPods remote commands reliably to Sink (or an
+        // actively-playing browser tab), preventing iOS mediaremoted from handing off Next/Prev
+        // to another music app (e.g. Yandex Music) while locked or mid-track transition.
+        nowPlayingBridge.onRemoteNextTrack = { [weak self] in
+            self?.routeRemoteCommand("next")
+        }
+        nowPlayingBridge.onRemotePreviousTrack = { [weak self] in
+            self?.routeRemoteCommand("prev")
+        }
+        nowPlayingBridge.onRemotePlay = { [weak self] in
+            self?.routeRemoteCommand("play")
+        }
+        nowPlayingBridge.onRemotePause = { [weak self] in
+            self?.routeRemoteCommand("pause")
+        }
+        nowPlayingBridge.onRemoteTogglePlayPause = { [weak self] in
+            self?.routeRemoteCommand("toggle")
+        }
+        nowPlayingBridge.onRemoteSeek = { [weak self] targetSec in
+            self?.routeRemoteSeek(to: targetSec)
+        }
+        nowPlayingBridge.onJSRemoteCommand = { [weak self] command, senderWebView in
+            guard let self else { return }
+            let isSinkOrigin = (senderWebView === self.sinkExtension.youtubeAccountWebView)
+                || (senderWebView === self.sinkExtension.sinkWebView)
+            guard isSinkOrigin else { return }
+            guard self.nowPlayingBridge.shouldAcceptRemoteCommand(command) else { return }
+            self.routeRemoteCommand(command)
+        }
+
         contentBlocker.onAdBlocked = { [weak self] count in
             self?.settings.blockedTrackersCount += count
         }
@@ -140,6 +170,7 @@ final class AppCoordinator: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.mediaEngine.pushSettings(self.settings, to: self.allWebViewsIncludingSink)
+                self.sinkExtension.syncNativeNowPlaying(force: true)
                 self.webViewFactory.applyContentBlockerState(
                     settings: self.settings,
                     to: self.tabManager.allActiveWebViews,
@@ -235,6 +266,80 @@ final class AppCoordinator: ObservableObject {
         if nowPlayingBridge.latestMedia?.isPlaying == true { return true }
         return tabManager.regularTabs.contains(where: { $0.isPlayingMedia })
             || tabManager.privateTabs.contains(where: { $0.isPlayingMedia })
+    }
+
+    private var activePlayingBrowserTabWebView: WKWebView? {
+        if let tab = tabManager.regularTabs.first(where: { $0.isPlayingMedia }), let wv = tab.webView {
+            return wv
+        }
+        if let tab = tabManager.privateTabs.first(where: { $0.isPlayingMedia }), let wv = tab.webView {
+            return wv
+        }
+        return nil
+    }
+
+    private func routeRemoteCommand(_ command: String) {
+        if UIApplication.shared.applicationState != .active {
+            mediaEngine.extendBackgroundGuardForRemoteAction(durationSeconds: 12.0)
+            if command != "pause" {
+                AudioSessionManager.shared.ensurePlaybackCategoryActiveForBackground()
+            }
+        }
+
+        // If a regular browser tab is actively playing media AND Sink is not playing,
+        // route remote controls to that browser tab instead of hijacking it with Sink.
+        let sinkActive = sinkExtension.player.isPlaying || sinkExtension.isPlayingViaYouTubeAccount
+        if !sinkActive, let browserWV = activePlayingBrowserTabWebView {
+            let call: String
+            switch command {
+            case "next": call = "nextTrack()"
+            case "prev": call = "prevTrack()"
+            case "play": call = "userPlay()"
+            case "pause": call = "userPause()"
+            case "toggle": call = "userTogglePlay()"
+            default: return
+            }
+            let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.\(call);"
+            browserWV.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+            return
+        }
+
+        // Otherwise, if Sink has an active track or playable library, always route to Sink
+        // so Lock Screen Next/Prev never falls through to Yandex Music or another app.
+        if sinkExtension.hasActiveTrack || !sinkExtension.library.tracks.isEmpty {
+            switch command {
+            case "next": sinkExtension.handleRemoteNextTrack()
+            case "prev": sinkExtension.handleRemotePrevTrack()
+            case "play": sinkExtension.handleRemotePlay()
+            case "pause": sinkExtension.handleRemotePause()
+            case "toggle": sinkExtension.handleRemoteTogglePlayPause()
+            default: break
+            }
+            return
+        }
+
+        switch command {
+        case "next": nowPlayingBridge.sendCommandToActiveWebView("nextTrack()")
+        case "prev": nowPlayingBridge.sendCommandToActiveWebView("prevTrack()")
+        case "play": nowPlayingBridge.sendCommandToActiveWebView("userPlay()")
+        case "pause": nowPlayingBridge.sendCommandToActiveWebView("userPause()")
+        case "toggle": nowPlayingBridge.sendCommandToActiveWebView("userTogglePlay()")
+        default: break
+        }
+    }
+
+    private func routeRemoteSeek(to seconds: Double) {
+        let sinkActive = sinkExtension.player.isPlaying || sinkExtension.isPlayingViaYouTubeAccount
+        if !sinkActive, let browserWV = activePlayingBrowserTabWebView {
+            let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.userSeek(\(seconds));"
+            browserWV.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+            return
+        }
+        if sinkExtension.hasActiveTrack {
+            sinkExtension.handleRemoteSeek(to: seconds)
+            return
+        }
+        nowPlayingBridge.sendCommandToActiveWebView("userSeek(\(seconds))")
     }
 
     func handleScenePhaseChange(_ phase: ScenePhase) {

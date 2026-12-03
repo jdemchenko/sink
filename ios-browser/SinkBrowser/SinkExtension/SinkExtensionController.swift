@@ -316,6 +316,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             player.isPlaying = true
             player.embedError = nil
             controlYouTubeAccountWebView(play: true)
+            syncNativeNowPlaying(force: true)
             return
         }
         if let cur = currentTrack, cur.isPlayable {
@@ -323,6 +324,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             player.embedError = nil
             optimisticExpectedTrackId = cur.id
             optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
+            syncNativeNowPlaying(force: true)
             syncCurrentLibraryIfNeeded()
             let queue = player.orderedQueue.isEmpty ? (player.queue.isEmpty ? [cur.id] : player.queue) : player.orderedQueue
             sendPlayTrackCommand(track: cur, queue: queue)
@@ -337,10 +339,12 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         if isPlayingViaYouTubeAccount {
             player.isPlaying = false
             controlYouTubeAccountWebView(play: false)
+            syncNativeNowPlaying(force: true)
             return
         }
         player.isPlaying = false
         optimisticPlayerGuardUntil = Date().addingTimeInterval(1.2)
+        syncNativeNowPlaying(force: true)
         evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
     }
 
@@ -353,7 +357,63 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         optimisticExpectedTrackId = nil
         optimisticPlayerGuardUntil = Date().addingTimeInterval(1.2)
         persistCachedPlayerSnapshot(player)
+        nowPlayingBridge.clearNowPlaying()
         evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
+    }
+
+    /// Publishes current Sink track metadata & playback state to `MPNowPlayingInfoCenter` (without
+    /// calling `AVAudioSession.setActive(true)`) so iOS Lock Screen always stays anchored to Sink.
+    func syncNativeNowPlaying(force: Bool = false) {
+        guard let track = currentTrack else { return }
+        nowPlayingBridge.updateSinkNowPlaying(
+            title: track.title,
+            artist: track.artist,
+            album: "Синк",
+            artworkURL: track.effectiveArtworkURL,
+            isPlaying: player.isPlaying,
+            currentTime: player.positionSec,
+            duration: track.durationSec,
+            enabled: settings.lockScreenNowPlayingEnabled,
+            force: force
+        )
+    }
+
+    private func markJSRemoteCommandHandled(_ action: String) {
+        let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.markRemoteCommandHandled && window.__sinkBrowserMediaGuard.markRemoteCommandHandled('\(action)');"
+        sinkWebView?.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+        youtubeAccountWebView?.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+    }
+
+    func handleRemoteNextTrack() {
+        markJSRemoteCommandHandled("next")
+        nextTrack()
+    }
+
+    func handleRemotePrevTrack() {
+        markJSRemoteCommandHandled("prev")
+        prevTrack()
+    }
+
+    func handleRemotePlay() {
+        markJSRemoteCommandHandled("play")
+        play()
+    }
+
+    func handleRemotePause() {
+        markJSRemoteCommandHandled("pause")
+        pause()
+    }
+
+    func handleRemoteTogglePlayPause() {
+        if player.isPlaying {
+            handleRemotePause()
+        } else {
+            handleRemotePlay()
+        }
+    }
+
+    func handleRemoteSeek(to seconds: Double) {
+        seek(to: seconds)
     }
 
     private func dedupePlayableIds(_ ids: [String]) -> [String] {
@@ -427,6 +487,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 optimisticExpectedTrackId = nextId
                 optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
                 persistCachedPlayerSnapshot(player)
+                syncNativeNowPlaying(force: true)
             }
         }
         syncCurrentLibraryIfNeeded()
@@ -459,6 +520,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             optimisticExpectedTrackId = prevId
             optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.2 : 4.5)
             persistCachedPlayerSnapshot(player)
+            syncNativeNowPlaying(force: true)
         }
         syncCurrentLibraryIfNeeded()
         evalSink("window.__sinkExtension && window.__sinkExtension.prevTrack();")
@@ -499,6 +561,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     func seek(to seconds: Double) {
         let clamped = max(0, seconds)
         player.positionSec = clamped
+        syncNativeNowPlaying(force: true)
         if isPlayingViaYouTubeAccount {
             seekYouTubeAccountWebView(to: clamped)
             return
@@ -546,6 +609,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         optimisticExpectedTrackId = firstId
         optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
         persistCachedPlayerSnapshot(player)
+        syncNativeNowPlaying(force: true)
 
         syncCurrentLibraryIfNeeded()
         sendPlayShuffledQueueCommand(
@@ -579,6 +643,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         optimisticExpectedTrackId = track.id
         optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
         persistCachedPlayerSnapshot(player)
+        syncNativeNowPlaying(force: true)
 
         syncCurrentLibraryIfNeeded()
         sendPlayTrackCommand(track: track, queue: queue)
@@ -596,6 +661,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         optimisticExpectedTrackId = track.id
         optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
         persistCachedPlayerSnapshot(player)
+        syncNativeNowPlaying(force: true)
 
         syncCurrentLibraryIfNeeded()
         sendPlayTrackCommand(track: track, queue: queueIds)
@@ -1052,6 +1118,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         optimisticExpectedTrackId = trackId
         optimisticPlayerGuardUntil = Date().addingTimeInterval(3.5)
         nowPlayingBridge.activeWebView = wv
+        syncNativeNowPlaying(force: true)
 
         wv.load(URLRequest(url: url))
         startAccountPlaybackPolling(for: trackId, videoId: videoId)
@@ -1110,6 +1177,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 let wantsPlay = self.player.isPlaying
                 let pollJS = """
                 (function() {
+                  window.__sinkIsAccountPlaybackWebView = true;
                   // Auto-confirm YouTube age-verification / content-warning gate for signed-in 18+ accounts
                   var confirmBtns = document.querySelectorAll('button, [role="button"], ytm-button-renderer button');
                   for (var i = 0; i < confirmBtns.length; i++) {
@@ -1268,6 +1336,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 if self.player.isPlaying, let wv = self.sinkWebView {
                     self.nowPlayingBridge.activeWebView = wv
                 }
+                self.syncNativeNowPlaying()
             }
         }
     }

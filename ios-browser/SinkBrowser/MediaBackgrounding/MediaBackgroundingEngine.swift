@@ -190,6 +190,12 @@ final class MediaBackgroundingEngine {
         }
     }
 
+    /// Holds a transient `UIBackgroundTask` when a remote Lock Screen command (`Next`/`Prev`/`Play`)
+    /// arrives while locked so iOS gives WebContent full CPU & network time to start the next track.
+    func extendBackgroundGuardForRemoteAction(durationSeconds: TimeInterval = 12.0) {
+        beginTransientBackgroundGuardTask(durationSeconds: durationSeconds)
+    }
+
     private func scheduleResumeNudges(
         js: String,
         delaysMs: [Int],

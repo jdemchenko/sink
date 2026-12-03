@@ -1994,6 +1994,103 @@ try {
     assert.equal(lockAudit.lockedDuringInterrupt, false, 'During real AVAudioSession interruption, background lock guard must step aside')
     assert.equal(lockAudit.siteSawPauseAfterInterrupt, 1, 'Pause during real audio interruption must propagate normally')
     assert.equal(lockAudit.explicitPauseActive, true, 'Lock Screen Pause handler must set isExplicitUserPause()')
+
+    // -------------------------------------------------------------------------
+    // 13. Lock-screen Next/Prev dedup, track-switch playbackState preservation,
+    //     and signed-in 18+ YouTube account WebView remote routing
+    // -------------------------------------------------------------------------
+    const remotePage = await context.newPage()
+    await remotePage.addInitScript(() => {
+      window.__nativeActionHandlers = {}
+      window.__bridgeMsgs = []
+      window.__nextCalls = 0
+      window.__sinkExtension = {
+        nextTrack() {
+          window.__nextCalls += 1
+          return true
+        },
+        prevTrack() {
+          return true
+        },
+      }
+      if (navigator.mediaSession) {
+        const proto = Object.getPrototypeOf(navigator.mediaSession)
+        const orig = proto.setActionHandler
+        proto.setActionHandler = function (action, handler) {
+          window.__nativeActionHandlers[action] = handler
+          try {
+            return orig.call(this, action, handler)
+          } catch (_) {}
+        }
+      }
+      window.webkit = {
+        messageHandlers: {
+          sinkMediaBridge: {
+            postMessage(m) {
+              window.__bridgeMsgs.push(m)
+            },
+          },
+        },
+      }
+    })
+    await remotePage.addInitScript({ content: mediaScript })
+    await remotePage.goto(`data:text/html;charset=utf-8,${encodeURIComponent('<!doctype html><html><body><video id="v" muted playsinline></video></body></html>')}`)
+
+    const remoteAudit = await remotePage.evaluate(async () => {
+      const v = document.getElementById('v')
+      // 1. Native MPRemoteCommandCenter marks 'next' handled -> duplicate MediaSession nexttrack must NOT double-skip
+      window.__sinkBrowserMediaGuard.markRemoteCommandHandled('next')
+      if (window.__nativeActionHandlers.nexttrack) {
+        window.__nativeActionHandlers.nexttrack({ action: 'nexttrack' })
+      }
+      const nextCallsAfterNativeDedup = window.__nextCalls
+
+      // 2. Wait >750ms -> MediaSession nexttrack alone must run ONCE and notify native remoteCommandHandled
+      await new Promise((r) => setTimeout(r, 760))
+      if (window.__nativeActionHandlers.nexttrack) {
+        window.__nativeActionHandlers.nexttrack({ action: 'nexttrack' })
+      }
+      const nextCallsAfterSingleFire = window.__nextCalls
+      const sawHandledMsg = window.__bridgeMsgs.some((m) => m.type === 'remoteCommandHandled' && m.command === 'next')
+
+      // 3. During active track-switch window, transient <video> pause must NOT flip mediaSession.playbackState to 'paused'
+      navigator.mediaSession.playbackState = 'playing'
+      v.dispatchEvent(new Event('pause', { bubbles: false }))
+      const playbackStateDuringSwitch = navigator.mediaSession.playbackState
+
+      // 4. Signed-in 18+ YouTube account WebView routes prevtrack via remoteCommand to native without remoteCommandHandled
+      window.__bridgeMsgs.length = 0
+      window.__sinkIsAccountPlaybackWebView = true
+      delete window.__sinkExtension
+      if (window.__nativeActionHandlers.previoustrack) {
+        window.__nativeActionHandlers.previoustrack({ action: 'previoustrack' })
+      }
+      const accountMsgs = window.__bridgeMsgs.slice()
+
+      return {
+        nextCallsAfterNativeDedup,
+        nextCallsAfterSingleFire,
+        sawHandledMsg,
+        playbackStateDuringSwitch,
+        accountMsgs,
+      }
+    })
+    await remotePage.close()
+
+    assert.equal(remoteAudit.nextCallsAfterNativeDedup, 0, 'Duplicate MediaSession nexttrack within 700ms of native MPRemoteCommandCenter must NOT double-skip')
+    assert.equal(remoteAudit.nextCallsAfterSingleFire, 1, 'Standalone MediaSession nexttrack must trigger Sink nextTrack once')
+    assert.equal(remoteAudit.sawHandledMsg, true, 'MediaSession nexttrack must notify native remoteCommandHandled for bidirectional dedup')
+    assert.equal(remoteAudit.playbackStateDuringSwitch, 'playing', 'Transient pause during track switch must keep mediaSession.playbackState playing')
+    assert.equal(
+      remoteAudit.accountMsgs.some((m) => m.type === 'remoteCommand' && m.command === 'prev'),
+      true,
+      'Signed-in 18+ account WebView must forward Lock Screen prevtrack to native SinkExtensionController'
+    )
+    assert.equal(
+      remoteAudit.accountMsgs.some((m) => m.type === 'remoteCommandHandled' && m.command === 'prev'),
+      false,
+      'Signed-in 18+ account WebView must not pre-suppress its own remoteCommand'
+    )
   } finally {
     server.close()
   }

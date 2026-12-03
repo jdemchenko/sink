@@ -13,7 +13,8 @@
   const MESSAGE_PREFIX = '__SINK_BROWSER_MEDIA_CMD_V1__';
   const BACKGROUND_GUARD_WINDOW_MS = 10000;
   const FOREGROUND_GUARD_WINDOW_MS = 2200;
-  const TRACK_SWITCH_GUARD_WINDOW_MS = 4500;
+  const TRACK_SWITCH_GUARD_WINDOW_MS = 7000;
+  const REMOTE_CMD_DEDUP_MS = 700;
   const SEEK_GUARD_WINDOW_MS = 1800;
   const EARLY_PAUSE_RECOVERY_WINDOW_MS = 2500;
   const WATCHDOG_INTERVAL_MS = 1400;
@@ -63,6 +64,50 @@
   let backgroundWatchdogId = null;
   let consecutiveWatchdogFails = 0;
   const trackedAudioContexts = new Set();
+  const lastRemoteCmdTs = { next: 0, prev: 0, play: 0, pause: 0 };
+
+  function markRemoteCommandHandledLocal(action, notifyNative) {
+    if (!action || typeof action !== 'string') return;
+    lastRemoteCmdTs[action] = Date.now();
+    if (notifyNative) {
+      const handler =
+        window.webkit &&
+        window.webkit.messageHandlers &&
+        window.webkit.messageHandlers.sinkMediaBridge;
+      if (handler) {
+        try {
+          handler.postMessage({ type: 'remoteCommandHandled', command: action });
+        } catch (_) {}
+      }
+    }
+  }
+
+  function isDuplicateRemoteCommand(action) {
+    if (!action || typeof action !== 'string') return false;
+    const prev = lastRemoteCmdTs[action] || 0;
+    return prev > 0 && Date.now() - prev < REMOTE_CMD_DEDUP_MS;
+  }
+
+  function postRemoteCommandToNative(command) {
+    const handler =
+      window.webkit &&
+      window.webkit.messageHandlers &&
+      window.webkit.messageHandlers.sinkMediaBridge;
+    if (!handler) return false;
+    try {
+      handler.postMessage({ type: 'remoteCommand', command });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function requestParentMediaMetadataIfNeeded() {
+    if (window === window.top || preferredMediaMetadata) return;
+    try {
+      window.top.postMessage({ [MESSAGE_PREFIX]: true, cmd: 'requestMediaMetadata', payload: null }, '*');
+    } catch (_) {}
+  }
 
   const userHitPause = new WeakMap();
   const wasPlaying = new WeakMap();
@@ -600,7 +645,13 @@
   }
 
   function handleRemoteTrackSwitch(direction) {
+    if (isDuplicateRemoteCommand(direction)) return;
+    const isAccountPlaybackHost = window === window.top && window.__sinkIsAccountPlaybackWebView === true;
+    markRemoteCommandHandledLocal(direction, !isAccountPlaybackHost);
     armTrackSwitchPlayback();
+    try {
+      if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
+    } catch (_) {}
 
     // If we are inside an embedded iframe (such as YouTube IFrame inside Sink),
     // forward the track switch up to window.top so the parent playlist queue advances.
@@ -612,6 +663,14 @@
         );
         return;
       } catch (_) {}
+    }
+
+    // If this WebView is Sink's signed-in 18+ YouTube playback host (no window.__sinkExtension),
+    // route Next/Prev directly to native SinkExtensionController instead of YouTube Up-Next.
+    if (isAccountPlaybackHost) {
+      if (postRemoteCommandToNative(direction)) {
+        return;
+      }
     }
 
     tryTriggerTrackSwitchInCurrentDocument(direction);
@@ -760,6 +819,8 @@
   }
 
   function handleMediaSessionPlay(details) {
+    if (isDuplicateRemoteCommand('play')) return;
+    markRemoteCommandHandledLocal('play', true);
     explicitUserPauseUntil = 0;
     const media = findPrimaryMediaElement();
     if (media) {
@@ -789,6 +850,8 @@
   }
 
   function handleMediaSessionPause(details) {
+    if (isDuplicateRemoteCommand('pause')) return;
+    markRemoteCommandHandledLocal('pause', true);
     explicitUserPauseUntil = Date.now() + 2000;
     isLockBackgroundActive = false;
     lastTrackSwitchTs = 0;
@@ -1047,6 +1110,8 @@
     enforceTrackSwitchMediaSession();
     if (preferredMediaMetadata) {
       applyMediaMetadata(Object.assign({}, preferredMediaMetadata, { isPlaying: true }));
+    } else {
+      requestParentMediaMetadataIfNeeded();
     }
     syncMediaSessionPositionState(el);
     try {
@@ -1061,6 +1126,8 @@
     enforceTrackSwitchMediaSession();
     if (preferredMediaMetadata) {
       applyMediaMetadata(preferredMediaMetadata);
+    } else {
+      requestParentMediaMetadataIfNeeded();
     }
     syncMediaSessionPositionState(el);
     // If a track switch was just requested (from UI or Lock Screen), YouTube's loadVideoById
@@ -1154,9 +1221,13 @@
       wasPlaying.set(el, false);
     }
     syncMediaSessionPositionState(el);
-    try {
-      if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
-    } catch (_) {}
+    // Keep MediaSession playbackState as 'playing' during an active track-switch transition
+    // so iOS mediaremoted never drops Sink's Now Playing ownership to another app (e.g. Yandex Music).
+    if (!(isInTrackSwitchWindow() && !isExplicitUserPauseActive())) {
+      try {
+        if (navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
+      } catch (_) {}
+    }
     reportMediaState(el, true);
   }
 
@@ -1413,10 +1484,28 @@
     }
 
     if (cmd === 'remoteTrackSwitch' && payload && (payload.direction === 'next' || payload.direction === 'prev')) {
+      if (isDuplicateRemoteCommand(payload.direction)) return;
+      markRemoteCommandHandledLocal(payload.direction);
       explicitUserPauseUntil = 0;
       armTrackSwitchPlayback();
       tryTriggerTrackSwitchInCurrentDocument(payload.direction);
       broadcastToChildFrames('armTrackSwitchPlayback');
+      return;
+    }
+
+    if (cmd === 'markRemoteCommandHandled' && payload && typeof payload.action === 'string') {
+      markRemoteCommandHandledLocal(payload.action);
+      if (payload.action === 'next' || payload.action === 'prev') {
+        armTrackSwitchPlayback();
+      }
+      broadcastToChildFrames('markRemoteCommandHandled', payload);
+      return;
+    }
+
+    if (cmd === 'requestMediaMetadata') {
+      if (window === window.top && preferredMediaMetadata) {
+        broadcastToChildFrames('updateMediaMetadata', preferredMediaMetadata);
+      }
       return;
     }
 
@@ -1537,6 +1626,7 @@
     isInBackgroundLock: () => isInBackgroundLock(),
     isExplicitUserPause: () => isExplicitUserPauseActive(),
     armTrackSwitchPlayback: () => handleCommand('armTrackSwitchPlayback'),
+    markRemoteCommandHandled: (action) => handleCommand('markRemoteCommandHandled', { action }),
     kickIframePlay: () => handleCommand('kickIframePlay'),
     nextTrack: () => handleRemoteTrackSwitch('next'),
     prevTrack: () => handleRemoteTrackSwitch('prev'),
@@ -1557,4 +1647,7 @@
   installVisibilitySpoof();
   installMediaSessionTrackControls();
   installDocumentCaptureListeners();
+  if (window !== window.top) {
+    window.setTimeout(requestParentMediaMetadataIfNeeded, 350);
+  }
 })();

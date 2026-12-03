@@ -28,6 +28,7 @@ final class AppCoordinator: ObservableObject {
     let sinkExtension: SinkExtensionController
 
     // MARK: - Presented Sheets & Chrome State
+    @Published var isOnboardingPresented: Bool = false
     @Published var isTabSwitcherPresented: Bool = false
     @Published var isSinkExtensionPresented: Bool = false
     @Published var isBookmarksHistoryPresented: Bool = false
@@ -87,6 +88,7 @@ final class AppCoordinator: ObservableObject {
         self.historyStore = HistoryStore()
         self.downloadManager = DownloadManager()
         self.sinkExtension = sinkExtension
+        self.isOnboardingPresented = !settings.hasCompletedOnboarding
 
         tabManager.coordinator = self
         sinkExtension.onOpenExternalURLInTab = { [weak self] url in
@@ -117,6 +119,20 @@ final class AppCoordinator: ObservableObject {
         contentBlocker.onAdBlocked = { [weak self] count in
             self?.settings.blockedTrackersCount += count
         }
+
+        // Keep `@Published isOnboardingPresented` synced with nested `BrowserSettings` so
+        // `SinkBrowserApp`'s `.fullScreenCover` reacts immediately to onboarding dismiss/reopen.
+        settings.$hasCompletedOnboarding
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] completed in
+                guard let self else { return }
+                let shouldPresent = !completed
+                if self.isOnboardingPresented != shouldPresent {
+                    self.isOnboardingPresented = shouldPresent
+                }
+            }
+            .store(in: &cancellables)
 
         // Propagate Background Audio & Content Blocker settings live to open WKWebViews (including Sink embeds)
         settings.objectWillChange
@@ -174,6 +190,11 @@ final class AppCoordinator: ObservableObject {
                 )
             }
             .store(in: &cancellables)
+    }
+
+    func completeOnboarding() {
+        settings.hasCompletedOnboarding = true
+        isOnboardingPresented = false
     }
 
     var allWebViewsIncludingSink: [WKWebView] {

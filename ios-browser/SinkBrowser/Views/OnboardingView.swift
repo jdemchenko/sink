@@ -2,7 +2,13 @@ import SwiftUI
 
 struct OnboardingView: View {
     let onComplete: () -> Void
+    @Environment(\.dismiss) private var dismiss
     @State private var page = 0
+
+    private func finishOnboarding() {
+        onComplete()
+        dismiss()
+    }
 
     private struct Slide: Identifiable {
         let id: Int
@@ -66,7 +72,7 @@ struct OnboardingView: View {
                     }
                     Spacer()
                     Button("Пропустить") {
-                        onComplete()
+                        finishOnboarding()
                     }
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white.opacity(0.75))
@@ -139,7 +145,7 @@ struct OnboardingView: View {
                     if page < slides.count - 1 {
                         withAnimation { page += 1 }
                     } else {
-                        onComplete()
+                        finishOnboarding()
                     }
                 } label: {
                     Text(page < slides.count - 1 ? "Далее" : "Начать работу")

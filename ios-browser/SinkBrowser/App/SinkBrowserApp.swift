@@ -10,17 +10,13 @@ struct SinkBrowserApp: App {
             BrowserRootView(coordinator: coordinator)
                 .tint(SinkTheme.tealBright)
                 .fullScreenCover(
-                    isPresented: Binding(
-                        get: { !coordinator.settings.hasCompletedOnboarding },
-                        set: { presented in
-                            if !presented {
-                                coordinator.settings.hasCompletedOnboarding = true
-                            }
-                        }
-                    )
+                    isPresented: $coordinator.isOnboardingPresented,
+                    onDismiss: {
+                        coordinator.completeOnboarding()
+                    }
                 ) {
                     OnboardingView {
-                        coordinator.settings.hasCompletedOnboarding = true
+                        coordinator.completeOnboarding()
                     }
                 }
                 .onOpenURL { url in

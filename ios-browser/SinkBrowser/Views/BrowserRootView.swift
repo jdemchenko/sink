@@ -156,23 +156,20 @@ struct BrowserRootView: View {
             coordinator.jsAlertRequest?.title ?? "",
             isPresented: Binding(
                 get: { coordinator.jsAlertRequest != nil },
-                set: { if !$0 { coordinator.jsAlertRequest = nil } }
+                set: { if !$0 { coordinator.resolveJSAlert(confirmed: false) } }
             ),
             presenting: coordinator.jsAlertRequest
         ) { req in
             if req.isConfirm {
                 Button("Отмена", role: .cancel) {
-                    req.onConfirmDone?(false)
-                    coordinator.jsAlertRequest = nil
+                    coordinator.resolveJSAlert(confirmed: false)
                 }
                 Button("ОК") {
-                    req.onConfirmDone?(true)
-                    coordinator.jsAlertRequest = nil
+                    coordinator.resolveJSAlert(confirmed: true)
                 }
             } else {
                 Button("ОК") {
-                    req.onAlertDone?()
-                    coordinator.jsAlertRequest = nil
+                    coordinator.resolveJSAlert(confirmed: true)
                 }
             }
         } message: { req in

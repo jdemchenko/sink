@@ -119,9 +119,21 @@ final class BrowserTab: ObservableObject, Identifiable {
 
     func tearDown() {
         observations.removeAll()
-        webView?.navigationDelegate = nil
-        webView?.uiDelegate = nil
-        webView?.stopLoading()
+        isPlayingMedia = false
+        if let wv = webView {
+            wv.navigationDelegate = nil
+            wv.uiDelegate = nil
+            wv.stopLoading()
+            wv.evaluateJavaScript(
+                "document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.muted=true;}catch(_){}});",
+                in: nil,
+                in: .page,
+                completionHandler: nil
+            )
+            wv.loadHTMLString("", baseURL: nil)
+            wv.configuration.userContentController.removeAllScriptMessageHandlers()
+            wv.removeFromSuperview()
+        }
         webView = nil
         delegateRetention = nil
     }

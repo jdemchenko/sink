@@ -80,9 +80,15 @@ final class BookmarksStore: ObservableObject {
         }
     }
 
+    private static let ioQueue = DispatchQueue(label: "bot.grok.sink.bookmarks-io", qos: .utility)
+
     private func save() {
-        if let data = try? JSONEncoder().encode(bookmarks) {
-            try? data.write(to: fileURL, options: .atomic)
+        let snapshot = bookmarks
+        let destination = fileURL
+        Self.ioQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: destination, options: .atomic)
+            }
         }
     }
 }
@@ -139,9 +145,15 @@ final class HistoryStore: ObservableObject {
         entries = decoded
     }
 
+    private static let ioQueue = DispatchQueue(label: "bot.grok.sink.history-io", qos: .utility)
+
     private func save() {
-        if let data = try? JSONEncoder().encode(entries) {
-            try? data.write(to: fileURL, options: .atomic)
+        let snapshot = entries
+        let destination = fileURL
+        Self.ioQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: destination, options: .atomic)
+            }
         }
     }
 }

@@ -4,13 +4,44 @@ import SwiftUI
 import UIKit
 import WebKit
 
-struct JSAlertRequest: Identifiable {
+@MainActor
+final class JSAlertRequest: Identifiable {
     let id = UUID()
     let title: String
     let message: String
     let isConfirm: Bool
-    let onAlertDone: (() -> Void)?
-    let onConfirmDone: ((Bool) -> Void)?
+    private var onAlertDone: (() -> Void)?
+    private var onConfirmDone: ((Bool) -> Void)?
+    private var isCompleted = false
+
+    init(
+        title: String,
+        message: String,
+        isConfirm: Bool,
+        onAlertDone: (() -> Void)?,
+        onConfirmDone: ((Bool) -> Void)?
+    ) {
+        self.title = title
+        self.message = message
+        self.isConfirm = isConfirm
+        self.onAlertDone = onAlertDone
+        self.onConfirmDone = onConfirmDone
+    }
+
+    /// Guarantees the WebKit JS dialog completion handler is called at most once (and never dropped).
+    func complete(confirmed: Bool) {
+        guard !isCompleted else { return }
+        isCompleted = true
+        let alertHandler = onAlertDone
+        let confirmHandler = onConfirmDone
+        onAlertDone = nil
+        onConfirmDone = nil
+        if isConfirm {
+            confirmHandler?(confirmed)
+        } else {
+            alertHandler?()
+        }
+    }
 }
 
 @MainActor
@@ -641,6 +672,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     func presentJSAlert(title: String, message: String, completion: @escaping () -> Void) {
+        jsAlertRequest?.complete(confirmed: false)
         jsAlertRequest = JSAlertRequest(
             title: title,
             message: message,
@@ -651,6 +683,7 @@ final class AppCoordinator: ObservableObject {
     }
 
     func presentJSConfirm(title: String, message: String, completion: @escaping (Bool) -> Void) {
+        jsAlertRequest?.complete(confirmed: false)
         jsAlertRequest = JSAlertRequest(
             title: title,
             message: message,
@@ -658,5 +691,11 @@ final class AppCoordinator: ObservableObject {
             onAlertDone: nil,
             onConfirmDone: completion
         )
+    }
+
+    func resolveJSAlert(confirmed: Bool) {
+        let current = jsAlertRequest
+        jsAlertRequest = nil
+        current?.complete(confirmed: confirmed)
     }
 }

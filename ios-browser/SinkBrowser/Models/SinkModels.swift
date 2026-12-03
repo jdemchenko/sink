@@ -5,7 +5,7 @@ struct SinkTrack: Identifiable, Codable, Hashable {
     let id: String
     let title: String
     let artist: String
-    let durationSec: Double
+    var durationSec: Double
     let youtubeId: String?
     let youtubeTitle: String?
     let matchStatus: String?

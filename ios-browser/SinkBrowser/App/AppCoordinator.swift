@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import SwiftUI
+import UIKit
 import WebKit
 
 struct JSAlertRequest: Identifiable {
@@ -130,6 +131,49 @@ final class AppCoordinator: ObservableObject {
                 )
             }
             .store(in: &cancellables)
+
+        // Hook UIKit lifecycle notifications directly (synchronous, ahead of SwiftUI's delayed
+        // `scenePhase` updates) so `prepareForBackground` runs before WebKit suspends media on lock.
+        let nc = NotificationCenter.default
+        nc.publisher(for: UIApplication.willResignActiveNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.mediaEngine.handleWillResignActive(
+                    settings: self.settings,
+                    webViews: self.allWebViewsIncludingSink
+                )
+            }
+            .store(in: &cancellables)
+
+        nc.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.mediaEngine.handleDidEnterBackground(
+                    settings: self.settings,
+                    webViews: self.allWebViewsIncludingSink
+                )
+            }
+            .store(in: &cancellables)
+
+        nc.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.mediaEngine.handleProtectedDataWillLock(
+                    settings: self.settings,
+                    webViews: self.allWebViewsIncludingSink
+                )
+            }
+            .store(in: &cancellables)
+
+        nc.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.mediaEngine.handleDidBecomeActive(
+                    settings: self.settings,
+                    webViews: self.allWebViewsIncludingSink
+                )
+            }
+            .store(in: &cancellables)
     }
 
     var allWebViewsIncludingSink: [WKWebView] {
@@ -140,13 +184,24 @@ final class AppCoordinator: ObservableObject {
         return views
     }
 
+    private var isAnyMediaActivelyPlaying: Bool {
+        if sinkExtension.player.isPlaying { return true }
+        if nowPlayingBridge.latestMedia?.isPlaying == true { return true }
+        return tabManager.regularTabs.contains(where: { $0.isPlayingMedia })
+            || tabManager.privateTabs.contains(where: { $0.isPlayingMedia })
+    }
+
     func handleScenePhaseChange(_ phase: ScenePhase) {
         switch phase {
         case .inactive:
             // Snapshot playing elements before iOS transitions to background/lock screen (Brave PR #40830).
             mediaEngine.handleWillResignActive(settings: settings, webViews: allWebViewsIncludingSink)
         case .background:
-            tabManager.currentTab.captureSnapshot()
+            // Avoid triggering a GPU WebView snapshot during background transition while audio is playing,
+            // as WebKit GPU surface capture right as iOS revokes GPU access can stall audio playback.
+            if !isAnyMediaActivelyPlaying {
+                tabManager.currentTab.captureSnapshot()
+            }
             mediaEngine.handleDidEnterBackground(settings: settings, webViews: allWebViewsIncludingSink)
         case .active:
             // Re-ensure local loopback HTTP listener & embedded Sink WebView are alive after iOS suspension.

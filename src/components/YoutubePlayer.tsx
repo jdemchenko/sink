@@ -333,6 +333,22 @@ export function YoutubePlayer() {
               }
 
               if (e.data === paused) {
+                const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+                // During iOS screen-lock / background / unlock transitions, WebKit can emit a
+                // transient PAUSED state even while already playing. Never drop React isPlaying
+                // (which would trigger pauseVideo() and hard-stop audio); nudge playback instead.
+                if (wantPlayRef.current && guard?.isInBackgroundTransition?.()) {
+                  if (resumeAttemptsRef.current < 6) {
+                    resumeAttemptsRef.current += 1
+                    try {
+                      playerRef.current?.playVideo()
+                    } catch {
+                      /* ignore */
+                    }
+                    guard?.resumeAfterBackground?.()
+                  }
+                  return
+                }
                 // loadVideoById often emits a transient PAUSED — don't drop isPlaying
                 // or the next track sits idle until the user hits play again.
                 if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 5) {
@@ -434,6 +450,8 @@ export function YoutubePlayer() {
       } else {
         clearBotWallTimer()
         try {
+          const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+          guard?.markUserPause?.()
           p.pauseVideo()
         } catch {
           /* ignore */

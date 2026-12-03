@@ -285,6 +285,95 @@ try {
   })
   assert.equal(cleanNativePauseCalls, 1, 'Native pause outside lock/unlock transition window must be respected on first tap')
 
+  // 5b. Lock-screen stall prevention:
+  // (a) WebKit C++ pause during lock MUST stop propagation so YouTube IFrame JS never sees PAUSED
+  // (b) Spurious site JS .pause() during lock transition (no user gesture) is blocked
+  // (c) Early WebKit C++ pause occurring right BEFORE prepareForBackground() is recovered cleanly
+  // (d) Lock Screen MediaSession 'pause' ALWAYS pauses immediately even during lock window
+  const pageLock = await context.newPage()
+  await pageLock.addInitScript(() => {
+    window.__playCalls = 0
+    window.__nativePauseCalls = 0
+    window.__nativeActionHandlers = {}
+    if (navigator.mediaSession) {
+      const proto = Object.getPrototypeOf(navigator.mediaSession)
+      const orig = proto.setActionHandler
+      proto.setActionHandler = function (action, handler) {
+        window.__nativeActionHandlers[action] = handler
+        try {
+          return orig.call(this, action, handler)
+        } catch (_) {}
+      }
+    }
+    HTMLMediaElement.prototype.play = function () {
+      window.__playCalls += 1
+      Object.defineProperty(this, 'paused', { configurable: true, get: () => false })
+      this.dispatchEvent(new Event('playing'))
+      return Promise.resolve()
+    }
+    HTMLMediaElement.prototype.pause = function () {
+      window.__nativePauseCalls += 1
+      Object.defineProperty(this, 'paused', { configurable: true, get: () => true })
+      this.dispatchEvent(new Event('pause'))
+    }
+  })
+  await pageLock.addInitScript({ content: mediaScript })
+  await pageLock.goto('data:text/html;charset=utf-8,' + encodeURIComponent('<html><body><video id="v"></video></body></html>'))
+  const lockCheck = await pageLock.evaluate(() => {
+    const v = document.getElementById('v')
+    let siteSawPauseDuringLock = 0
+    v.addEventListener('pause', () => {
+      siteSawPauseDuringLock += 1
+    })
+
+    // Start playing
+    v.play() // playCalls = 1
+
+    // (c) Early-pause race: WebKit C++ pauses <video> 50ms BEFORE prepareForBackground arrives
+    Object.defineProperty(v, 'paused', { configurable: true, get: () => true })
+    v.dispatchEvent(new Event('pause'))
+    const playBeforePrepare = window.__playCalls // 1
+    window.__sinkBrowserMediaGuard.prepareForBackground()
+    const playAfterEarlyRaceRecovery = window.__playCalls // must recover -> 2
+
+    // (a) WebKit C++ pause DURING lock transition: must resume AND suppress propagation to site listener
+    const sitePauseBeforeLockWave = siteSawPauseDuringLock
+    Object.defineProperty(v, 'paused', { configurable: true, get: () => true })
+    v.dispatchEvent(new Event('pause'))
+    const playAfterLockWave = window.__playCalls // must resume -> 3
+    const sitePauseAfterLockWave = siteSawPauseDuringLock // must NOT increment
+
+    // (b) Spurious site JS .pause() during lock transition (no user gesture, not Lock Screen pause)
+    const nativePausesBefore = window.__nativePauseCalls
+    v.pause()
+    const nativePausesAfterSpurious = window.__nativePauseCalls // must stay blocked
+
+    // (d) Lock Screen MediaSession 'pause' MUST pause immediately even during lock window
+    window.__nativeActionHandlers.pause({ action: 'pause' })
+    const nativePausesAfterLockScreenPause = window.__nativePauseCalls
+    const pausedAfterLockScreenPause = v.paused
+    window.__sinkBrowserMediaGuard.resumeAfterBackground()
+    const playAfterBgFollowingLockScreenPause = window.__playCalls // must stay 3
+
+    return {
+      playBeforePrepare,
+      playAfterEarlyRaceRecovery,
+      playAfterLockWave,
+      sitePauseDelta: sitePauseAfterLockWave - sitePauseBeforeLockWave,
+      spuriousJsPauseBlocked: nativePausesAfterSpurious === nativePausesBefore,
+      lockScreenPauseWorked:
+        nativePausesAfterLockScreenPause > nativePausesBefore && pausedAfterLockScreenPause === true,
+      playAfterBgFollowingLockScreenPause,
+    }
+  })
+  assert.equal(lockCheck.playBeforePrepare, 1)
+  assert.equal(lockCheck.playAfterEarlyRaceRecovery, 2, 'Early WebKit pause before prepareForBackground must recover')
+  assert.equal(lockCheck.playAfterLockWave, 3, 'WebKit pause during lock must auto-resume')
+  assert.equal(lockCheck.sitePauseDelta, 0, 'Guarded lock pause must stop propagation so YouTube IFrame never emits PAUSED')
+  assert.equal(lockCheck.spuriousJsPauseBlocked, true, 'Spurious JS .pause() during lock must be blocked')
+  assert.equal(lockCheck.lockScreenPauseWorked, true, 'Lock Screen MediaSession pause must pause immediately')
+  assert.equal(lockCheck.playAfterBgFollowingLockScreenPause, 3, 'Background guard must respect Lock Screen pause')
+
   // 6. Cross-frame Lock Screen Next/Prev forwarding (YouTube iframe inside Sink parent frame)
   const pageSinkFrames = await context.newPage()
   await pageSinkFrames.addInitScript({ content: mediaScript })

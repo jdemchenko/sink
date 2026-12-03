@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import WebKit
 
 /// Prevents WKUserContentController from strongly retaining Swift script message handlers.
@@ -25,6 +26,14 @@ final class MediaBackgroundingEngine {
 
     private let cachedMediaScriptSource: String
     private let cachedFindScriptSource: String
+
+    private var backgroundGuardTask: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundGuardEndWorkItem: DispatchWorkItem?
+    private var pendingResumeWorkItems: [DispatchWorkItem] = []
+    private var lastWillResignAt: Date = .distantPast
+    private var lastDidEnterBackgroundAt: Date = .distantPast
+    private var lastDidBecomeActiveAt: Date = .distantPast
+    private var lastProtectedDataLockAt: Date = .distantPast
 
     init() {
         self.cachedMediaScriptSource = Self.loadBundledScript(named: "MediaBackgroundingScript")
@@ -79,43 +88,142 @@ final class MediaBackgroundingEngine {
         }
     }
 
-    /// Mirrors Brave PR #40830 (`sceneWillResignActive`): snapshot which `<video>`/`<audio>` elements
-    /// are currently playing BEFORE iOS suspends the scene so the background guard knows what to keep alive.
+    /// Mirrors Brave PR #40830 (`willResignActive`): snapshot which `<video>`/`<audio>` elements
+    /// are currently playing BEFORE iOS suspends the scene and hold a short `UIBackgroundTask`
+    /// so iOS does not freeze WebContent IPC mid-lock if audio briefly hiccups.
     func handleWillResignActive(settings: BrowserSettings, webViews: [WKWebView]) {
         guard settings.backgroundAudioEnabled else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastWillResignAt) > 0.15 else { return }
+        lastWillResignAt = now
+
+        beginTransientBackgroundGuardTask(durationSeconds: 4.5)
         let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.prepareForBackground();"
         for webView in webViews {
             webView.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
         }
     }
 
-    /// Mirrors Brave PR #40830 (`sceneDidEnterBackground`): gently nudge any playing `<video>` that
-    /// WebKit C++ auto-paused after 250ms & 700ms without stealing `AVAudioSession` from WebKit GPU.
+    /// Mirrors Brave PR #40830 (`didEnterBackground`): keep a brief background task alive while
+    /// gently nudging any playing `<video>` that WebKit C++ auto-paused during lock/GPU detach,
+    /// without stealing `AVAudioSession` from WebKit GPU.
     func handleDidEnterBackground(settings: BrowserSettings, webViews: [WKWebView]) {
-        guard settings.backgroundAudioEnabled, settings.backgroundResumeGuard250ms else { return }
-        let resumeJS = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.resumeAfterBackground();"
+        guard settings.backgroundAudioEnabled else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastDidEnterBackgroundAt) > 0.15 else { return }
+        lastDidEnterBackgroundAt = now
 
-        for delayMs in [250, 700] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
+        beginTransientBackgroundGuardTask(durationSeconds: 4.5)
+        let prepareJS = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.prepareForBackground();"
+        for webView in webViews {
+            webView.evaluateJavaScript(prepareJS, in: nil, in: .page, completionHandler: nil)
+        }
+
+        guard settings.backgroundResumeGuard250ms else { return }
+        scheduleResumeNudges(
+            js: "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.resumeAfterBackground();",
+            delaysMs: [100, 320, 800, 1600, 2600],
+            webViews: webViews
+        )
+    }
+
+    /// Fires when iOS engages device lock (`protectedDataWillBecomeUnavailableNotification`),
+    /// which can trigger a second WebKit media pause wave after `didEnterBackground`.
+    func handleProtectedDataWillLock(settings: BrowserSettings, webViews: [WKWebView]) {
+        guard settings.backgroundAudioEnabled else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastProtectedDataLockAt) > 0.25 else { return }
+        lastProtectedDataLockAt = now
+
+        beginTransientBackgroundGuardTask(durationSeconds: 3.5)
+        let prepareJS = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.prepareForBackground();"
+        for webView in webViews {
+            webView.evaluateJavaScript(prepareJS, in: nil, in: .page, completionHandler: nil)
+        }
+
+        guard settings.backgroundResumeGuard250ms else { return }
+        scheduleResumeNudges(
+            js: "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.resumeAfterBackground();",
+            delaysMs: [140, 480, 1200],
+            webViews: webViews,
+            replaceExisting: false
+        )
+    }
+
+    /// Guards the lock -> unlock (`didBecomeActive`) transition: end any lingering background guard
+    /// task and resume immediately if WebKit C++ emitted a spurious pause while returning to foreground.
+    func handleDidBecomeActive(settings: BrowserSettings, webViews: [WKWebView]) {
+        let now = Date()
+        guard now.timeIntervalSince(lastDidBecomeActiveAt) > 0.15 else { return }
+        lastDidBecomeActiveAt = now
+
+        cancelPendingResumeNudges()
+        endTransientBackgroundGuardTask()
+
+        guard settings.backgroundAudioEnabled, settings.preventWebKitAutoPause else { return }
+        scheduleResumeNudges(
+            js: "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.resumeAfterForeground();",
+            delaysMs: [80, 350],
+            webViews: webViews
+        )
+    }
+
+    private func scheduleResumeNudges(
+        js: String,
+        delaysMs: [Int],
+        webViews: [WKWebView],
+        replaceExisting: Bool = true
+    ) {
+        if replaceExisting {
+            cancelPendingResumeNudges()
+        }
+        for delayMs in delaysMs {
+            let item = DispatchWorkItem { [weak self] in
+                guard self != nil else { return }
                 for webView in webViews {
-                    webView.evaluateJavaScript(resumeJS, in: nil, in: .page, completionHandler: nil)
+                    webView.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
                 }
             }
+            pendingResumeWorkItems.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
         }
     }
 
-    /// Guards the lock -> unlock (`sceneDidBecomeActive`) transition: if WebKit C++ emitted a
-    /// spurious pause while returning from background, resume immediately without touching AVAudioSession.
-    func handleDidBecomeActive(settings: BrowserSettings, webViews: [WKWebView]) {
-        guard settings.backgroundAudioEnabled, settings.preventWebKitAutoPause else { return }
-        let resumeJS = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.resumeAfterForeground();"
+    private func cancelPendingResumeNudges() {
+        for item in pendingResumeWorkItems {
+            item.cancel()
+        }
+        pendingResumeWorkItems.removeAll()
+    }
 
-        for delayMs in [80, 350] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs)) {
-                for webView in webViews {
-                    webView.evaluateJavaScript(resumeJS, in: nil, in: .page, completionHandler: nil)
+    private func beginTransientBackgroundGuardTask(durationSeconds: TimeInterval) {
+        backgroundGuardEndWorkItem?.cancel()
+        backgroundGuardEndWorkItem = nil
+
+        if backgroundGuardTask == .invalid {
+            backgroundGuardTask = UIApplication.shared.beginBackgroundTask(
+                withName: "SinkMediaBackgroundGuard"
+            ) { [weak self] in
+                Task { @MainActor in
+                    self?.endTransientBackgroundGuardTask()
                 }
             }
+        }
+
+        let endItem = DispatchWorkItem { [weak self] in
+            self?.endTransientBackgroundGuardTask()
+        }
+        backgroundGuardEndWorkItem = endItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + durationSeconds, execute: endItem)
+    }
+
+    private func endTransientBackgroundGuardTask() {
+        backgroundGuardEndWorkItem?.cancel()
+        backgroundGuardEndWorkItem = nil
+        if backgroundGuardTask != .invalid {
+            let taskID = backgroundGuardTask
+            backgroundGuardTask = .invalid
+            UIApplication.shared.endBackgroundTask(taskID)
         }
     }
 

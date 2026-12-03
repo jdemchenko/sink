@@ -133,7 +133,7 @@
     };
   }
 
-  function pushLockScreenMetadata(snap) {
+  function pushLockScreenMetadata(snap, forcePosition = false) {
     if (!window.__sinkBrowserMediaGuard || !window.__sinkBrowserMediaGuard.updateMediaMetadata) return;
     const trackId = snap.player && snap.player.currentTrackId;
     const track = trackId && snap.library && snap.library.tracks ? snap.library.tracks[trackId] : null;
@@ -150,12 +150,13 @@
       duration,
       position,
       isPlaying,
+      forcePosition: Boolean(forcePosition),
     };
 
-    // Update metadata immediately on track/play/artwork/duration change or seek jumps, and throttle steady ticks to 2s.
-    const bucket = Math.floor(position / 2);
-    const key = `${trackId}|${meta.title}|${meta.artist}|${meta.artworkUrl}|${duration}|${isPlaying}|${bucket}`;
-    if (key === lastMetadataKey) return;
+    // Push only when track metadata, duration, or play state changes (or on explicit seek),
+    // letting the actual <video> element update MediaSession position state smoothly without churn.
+    const key = `${trackId}|${meta.title}|${meta.artist}|${meta.artworkUrl}|${duration}|${isPlaying}`;
+    if (!forcePosition && key === lastMetadataKey) return;
     lastMetadataKey = key;
     window.__sinkBrowserMediaGuard.updateMediaMetadata(meta);
   }
@@ -313,11 +314,22 @@
     togglePlay: () => {
       ensureAppShellRoute();
       if (window.__sinkApp) {
+        const live = readLiveAppState();
+        if (live && live.player && live.player.isPlaying) {
+          if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.markUserPause) {
+            window.__sinkBrowserMediaGuard.markUserPause();
+          }
+        } else {
+          armMediaGuardForTrackSwitch();
+        }
         const ok = window.__sinkApp.togglePlay();
         scheduleEmit(40);
         return ok;
       }
       if (document.querySelector('.btn--play')) {
+        if (inferDomPlayingState() === true && window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.markUserPause) {
+          window.__sinkBrowserMediaGuard.markUserPause();
+        }
         const ok = clickSelector('.btn--play');
         if (!ok && window.__sinkBrowserMediaGuard) {
           window.__sinkBrowserMediaGuard.userTogglePlay();
@@ -361,6 +373,9 @@
     },
 
     pause: () => {
+      if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.markUserPause) {
+        window.__sinkBrowserMediaGuard.markUserPause();
+      }
       if (window.__sinkApp) {
         const ok = window.__sinkApp.pause();
         scheduleEmit(40);
@@ -449,6 +464,7 @@
       lastMetadataKey = '';
       if (window.__sinkApp) {
         const ok = window.__sinkApp.seekTo(val);
+        pushLockScreenMetadata(readSnapshot(), true);
         scheduleEmit(25);
         return ok;
       }

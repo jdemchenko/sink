@@ -228,6 +228,20 @@ actor SinkSQLiteStore {
         return String(cString: cStr)
     }
 
+    /// Returns the most recently updated import job payload (used to auto-resume interrupted imports).
+    func loadLatestImportJobJSON() -> String? {
+        guard let db else { return nil }
+        let sql = "SELECT payload FROM import_jobs ORDER BY updated_at DESC LIMIT 1;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+
+        guard sqlite3_step(stmt) == SQLITE_ROW, let cStr = sqlite3_column_text(stmt, 0) else {
+            return nil
+        }
+        return String(cString: cStr)
+    }
+
     // MARK: - Lyrics Cache
 
     static func lyricsCacheKey(title: String, artist: String) -> String {

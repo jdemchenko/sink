@@ -98,7 +98,7 @@ actor SinkImportEngine {
     static let shared = SinkImportEngine()
 
     private let store: SinkSQLiteStore
-    private let batchSize = 8
+    private let batchSize = 4
     private let maxTracks = 1000
     private var cache: [String: SinkStoredImportJob] = [:]
 
@@ -192,6 +192,18 @@ actor SinkImportEngine {
     func getJob(id: String) async -> SinkPublicImportJob? {
         guard let job = await loadJob(id: id) else { return nil }
         return SinkPublicImportJob(from: job)
+    }
+
+    /// Returns the most recent unfinished ("running" or "queued") import job from SQLite so
+    /// imports can resume seamlessly after background suspension or app relaunch.
+    func latestIncompleteJob() async -> SinkPublicImportJob? {
+        guard let raw = await store.loadLatestImportJobJSON(),
+              let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(SinkStoredImportJob.self, from: data)
+        else { return nil }
+        guard decoded.status == "running" || decoded.status == "queued" else { return nil }
+        cache[decoded.id] = decoded
+        return SinkPublicImportJob(from: decoded)
     }
 
     func stepImport(jobId: String) async throws -> SinkPublicImportJob {

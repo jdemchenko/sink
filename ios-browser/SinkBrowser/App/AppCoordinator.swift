@@ -164,6 +164,7 @@ final class AppCoordinator: ObservableObject {
         nc.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in
                 guard let self else { return }
+                self.sinkExtension.handleAppDidEnterBackgroundForImport()
                 self.mediaEngine.handleDidEnterBackground(
                     settings: self.settings,
                     webViews: self.allWebViewsIncludingSink
@@ -188,6 +189,9 @@ final class AppCoordinator: ObservableObject {
                     settings: self.settings,
                     webViews: self.allWebViewsIncludingSink
                 )
+                Task { @MainActor [weak self] in
+                    await self?.sinkExtension.resumeIncompleteImportIfNeeded()
+                }
             }
             .store(in: &cancellables)
     }

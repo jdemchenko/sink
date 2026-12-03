@@ -49,6 +49,10 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     private var fallbackFlushTask: Task<Void, Never>?
     private var navigationRetryCount: Int = 0
     private var lastSyncedLibrarySignature: String = ""
+    private var importRunnerTask: Task<Void, Never>?
+    private var importBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var isImportPausedForBackgroundExpiry: Bool = false
+    private var pendingResumeImportJobId: String?
 
     private static let cachedPlayerStateKey = "sink.native.lastPlayerSnapshot.v1"
 
@@ -122,6 +126,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                     self.syncCurrentLibraryIfNeeded()
                 }
             }
+            await self.resumeIncompleteImportIfNeeded()
         }
     }
 
@@ -573,7 +578,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         evalSink("window.__sinkExtension && window.__sinkExtension.loadDemoLibrary();")
     }
 
-    // MARK: - Progressive URL Import (100% in-process — never hits external cloud Sink servers)
+    // MARK: - Progressive URL Import (100% in-process, background-resilient)
 
     func importURL(_ urlString: String, customPlaylistName: String = "") async {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -581,42 +586,177 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             importError = "Вставьте ссылку Spotify, Яндекс Музыки или YouTube."
             return
         }
+        guard !isImporting else { return }
 
         isImporting = true
         importError = nil
         activeImportJob = nil
+        isImportPausedForBackgroundExpiry = false
+        pendingResumeImportJobId = nil
+        beginImportBackgroundTaskIfNeeded()
 
         SinkEmbeddedServer.shared.ensureRunning()
         _ = ensureSinkWebViewLoaded()
 
-        do {
-            let publicJob = try await SinkImportEngine.shared.startImport(
-                url: trimmed,
-                playlistName: customPlaylistName
-            )
-            var job = SinkImportJob(from: publicJob)
+        // Detach import execution from any transient SwiftUI view task so dismissing the sheet
+        // or minimizing/backgrounding the app never cancels the import pipeline.
+        let runner = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let publicJob = try await SinkImportEngine.shared.startImport(
+                    url: trimmed,
+                    playlistName: customPlaylistName
+                )
+                let job = SinkImportJob(from: publicJob)
+                self.activeImportJob = job
+                self.mergeImportJobIntoLocalLibrary(job)
+                await self.persistLibraryToEmbeddedStoreAndSPA()
 
-            activeImportJob = job
-            mergeImportJobIntoLocalLibrary(job)
-            await persistLibraryToEmbeddedStoreAndSPA()
+                if job.status == "queued" || job.status == "running" {
+                    await self.runImportStepLoop(initialJob: job)
+                } else {
+                    if job.status == "failed" {
+                        self.importError = job.error ?? "Не удалось завершить импорт"
+                    }
+                    self.isImporting = false
+                    self.endImportBackgroundTask()
+                }
+            } catch {
+                self.importError = error.localizedDescription
+                self.isImporting = false
+                self.endImportBackgroundTask()
+            }
+        }
+        importRunnerTask = runner
+        await runner.value
+    }
 
-            while job.status == "queued" || job.status == "running" {
-                try await Task.sleep(nanoseconds: 150_000_000)
+    /// Ensures an active import keeps a valid iOS background execution assertion when the app
+    /// is minimized or backgrounded.
+    func handleAppDidEnterBackgroundForImport() {
+        guard isImporting || pendingResumeImportJobId != nil else { return }
+        beginImportBackgroundTaskIfNeeded()
+    }
+
+    /// Resumes any interrupted or background-paused import job immediately upon returning to
+    /// foreground or relaunching the app, and flushes library updates to the embedded SPA.
+    func resumeIncompleteImportIfNeeded() async {
+        isImportPausedForBackgroundExpiry = false
+        if isImporting && importRunnerTask != nil {
+            // Runner is still actively executing (e.g. kept alive by audio or background task);
+            // just refresh the SPA with any tracks imported while backgrounded.
+            await persistLibraryToEmbeddedStoreAndSPA(forceWebViewSync: true)
+            return
+        }
+
+        let targetJob: SinkPublicImportJob?
+        if let jobId = pendingResumeImportJobId {
+            targetJob = await SinkImportEngine.shared.getJob(id: jobId)
+        } else {
+            targetJob = await SinkImportEngine.shared.latestIncompleteJob()
+        }
+
+        guard let publicJob = targetJob,
+              publicJob.status == "running" || publicJob.status == "queued"
+        else {
+            pendingResumeImportJobId = nil
+            return
+        }
+
+        pendingResumeImportJobId = nil
+        isImporting = true
+        importError = nil
+        let initial = SinkImportJob(from: publicJob)
+        activeImportJob = initial
+        mergeImportJobIntoLocalLibrary(initial)
+        await persistLibraryToEmbeddedStoreAndSPA(forceWebViewSync: true)
+        beginImportBackgroundTaskIfNeeded()
+
+        let runner = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.runImportStepLoop(initialJob: initial)
+        }
+        importRunnerTask = runner
+    }
+
+    private func runImportStepLoop(initialJob: SinkImportJob) async {
+        var job = initialJob
+        var consecutiveTransientFailures = 0
+
+        while job.status == "queued" || job.status == "running" {
+            if isImportPausedForBackgroundExpiry {
+                // iOS signaled imminent background suspension: preserve status="running" in SQLite
+                // and auto-resume from this exact cursor as soon as the app wakes or foregrounds.
+                pendingResumeImportJobId = job.id
+                importRunnerTask = nil
+                isImporting = false
+                endImportBackgroundTask()
+                return
+            }
+
+            try? await Task.sleep(nanoseconds: 120_000_000)
+
+            do {
                 let stepped = try await SinkImportEngine.shared.stepImport(jobId: job.id)
+                consecutiveTransientFailures = 0
                 job = SinkImportJob(from: stepped)
                 activeImportJob = job
                 mergeImportJobIntoLocalLibrary(job)
                 await persistLibraryToEmbeddedStoreAndSPA()
+            } catch {
+                consecutiveTransientFailures += 1
+                let isBackground = UIApplication.shared.applicationState == .background
+                if isBackground || consecutiveTransientFailures <= 3 {
+                    // Network sockets can drop briefly during app background transitions — wait and retry,
+                    // or park for automatic resume if background execution budget expires.
+                    if isBackground && consecutiveTransientFailures >= 3 {
+                        pendingResumeImportJobId = job.id
+                        importRunnerTask = nil
+                        isImporting = false
+                        endImportBackgroundTask()
+                        return
+                    }
+                    let backoffNs = UInt64(min(consecutiveTransientFailures, 3)) * 500_000_000
+                    try? await Task.sleep(nanoseconds: backoffNs)
+                    continue
+                }
+                importError = error.localizedDescription
+                break
             }
-
-            if job.status == "failed" {
-                importError = job.error ?? "Не удалось завершить импорт"
-            }
-        } catch {
-            importError = error.localizedDescription
         }
 
+        if job.status == "failed" {
+            importError = job.error ?? "Не удалось завершить импорт"
+        }
+        pendingResumeImportJobId = nil
+        importRunnerTask = nil
         isImporting = false
+        await persistLibraryToEmbeddedStoreAndSPA(forceWebViewSync: true)
+        endImportBackgroundTask()
+    }
+
+    private func beginImportBackgroundTaskIfNeeded() {
+        guard importBackgroundTaskID == .invalid else { return }
+        importBackgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "SinkURLImport") { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                // Background time budget expired: pause cleanly without failing the import so it
+                // resumes from the last committed SQLite batch on foreground.
+                self.isImportPausedForBackgroundExpiry = true
+                if let jobId = self.activeImportJob?.id,
+                   self.activeImportJob?.status == "running" || self.activeImportJob?.status == "queued" {
+                    self.pendingResumeImportJobId = jobId
+                }
+                self.endImportBackgroundTask()
+            }
+        }
+    }
+
+    private func endImportBackgroundTask() {
+        guard importBackgroundTaskID != .invalid else { return }
+        let id = importBackgroundTaskID
+        importBackgroundTaskID = .invalid
+        UIApplication.shared.endBackgroundTask(id)
     }
 
     nonisolated static func isLoopbackHost(_ rawHost: String?) -> Bool {
@@ -624,14 +764,23 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         return host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 
-    private func persistLibraryToEmbeddedStoreAndSPA() async {
+    private func persistLibraryToEmbeddedStoreAndSPA(forceWebViewSync: Bool = false) async {
         guard let encoded = try? JSONEncoder().encode(library),
               let jsonString = String(data: encoded, encoding: .utf8)
         else { return }
 
         await SinkSQLiteStore.shared.saveLibraryData(encoded)
-        lastSyncedLibrarySignature = "\(library.playlists.count):\(library.tracks.count):\(library.playlists.first?.id ?? "")"
+        let signature = "\(library.playlists.count):\(library.tracks.count):\(library.playlists.first?.id ?? "")"
 
+        // While the app is backgrounded without active WebView JS execution, avoid flooding
+        // pendingJSCommands; SQLite is already up-to-date and we force-sync on foreground resume.
+        let isBackground = UIApplication.shared.applicationState == .background
+        if isBackground && !forceWebViewSync {
+            lastSyncedLibrarySignature = ""
+            return
+        }
+
+        lastSyncedLibrarySignature = signature
         let escaped = Self.encodeJSArray([jsonString])
         evalSink("window.__sinkExtension && window.__sinkExtension.syncLibraryJSON(\(escaped)[0]);")
     }

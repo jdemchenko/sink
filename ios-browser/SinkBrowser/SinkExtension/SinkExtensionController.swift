@@ -1286,14 +1286,23 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                   }
                   var v = document.querySelector('video');
                   if (!v) return { found: false };
-                  if (\(wantsPlay ? "true" : "false") && v.paused && !v.ended) {
-                    try { v.muted = false; } catch (_) {}
-                    try { v.play().catch(function(){}); } catch (_) {}
-                    if (!v.currentTime && !window.__sinkAccountClickedBigPlay) {
-                      var bigPlay = document.querySelector('.ytp-large-play-button, button[aria-label*="Play" i], button[aria-label*="Воспроизвести" i]');
-                      if (bigPlay) {
-                        window.__sinkAccountClickedBigPlay = true;
-                        try { bigPlay.click(); } catch (_) {}
+                  if (\(wantsPlay ? "true" : "false") && !v.ended) {
+                    if (v.muted || v.volume === 0) {
+                      if (window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.ensureAudiblePlayback) {
+                        window.__sinkBrowserMediaGuard.ensureAudiblePlayback();
+                      } else {
+                        try { v.muted = false; if (v.volume === 0) v.volume = 1; } catch (_) {}
+                      }
+                    }
+                    if (v.paused) {
+                      try { v.muted = false; } catch (_) {}
+                      try { v.play().catch(function(){}); } catch (_) {}
+                      if (!v.currentTime && !window.__sinkAccountClickedBigPlay) {
+                        var bigPlay = document.querySelector('.ytp-large-play-button, button[aria-label*="Play" i], button[aria-label*="Воспроизвести" i]');
+                        if (bigPlay) {
+                          window.__sinkAccountClickedBigPlay = true;
+                          try { bigPlay.click(); } catch (_) {}
+                        }
                       }
                     }
                   }

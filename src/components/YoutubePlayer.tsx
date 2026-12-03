@@ -187,6 +187,37 @@ export function YoutubePlayer() {
       }
     }
 
+    function ensureUnmuted(playerInstance: any) {
+      if (!playerInstance) return
+      try {
+        if (typeof playerInstance.isMuted === 'function') {
+          if (playerInstance.isMuted()) {
+            playerInstance.unMute?.()
+          }
+        } else {
+          playerInstance.unMute?.()
+        }
+        if (typeof playerInstance.getVolume === 'function') {
+          const vol = Number(playerInstance.getVolume())
+          if (!Number.isFinite(vol) || vol <= 0) {
+            playerInstance.setVolume?.(100)
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+
+    function armNativeTrackSwitch() {
+      const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+      guard?.armTrackSwitchPlayback?.()
+    }
+
+    function ensureNativeAudiblePlayback() {
+      const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+      guard?.ensureAudiblePlayback?.()
+    }
+
     function kickNativeIframePlayback() {
       const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
       guard?.armTrackSwitchPlayback?.()
@@ -233,6 +264,7 @@ export function YoutubePlayer() {
               return
             }
             if (readyRef.current) {
+              ensureUnmuted(p)
               p.playVideo?.()
             }
             kickNativeIframePlayback()
@@ -413,7 +445,7 @@ export function YoutubePlayer() {
         loadedTrackIdRef.current = initialTrackId
         trackSwitchAtRef.current = initialAutoplay === 1 ? Date.now() : 0
         if (initialAutoplay === 1) {
-          kickNativeIframePlayback()
+          armNativeTrackSwitch()
         }
 
         // Always mount YT.Player into a fresh child node inside hostRef so YT's DOM
@@ -430,6 +462,7 @@ export function YoutubePlayer() {
           videoId: initialVideoId,
           playerVars: {
             autoplay: initialAutoplay,
+            mute: 0,
             enablejsapi: 1,
             controls: 1,
             rel: 0,
@@ -443,6 +476,7 @@ export function YoutubePlayer() {
               if (playerRef.current !== instance) return
               readyRef.current = true
               configureIframeAttributes(instance)
+              ensureUnmuted(instance)
               hydrateDurationIfNeeded(instance)
               syncPlayback()
             },
@@ -472,6 +506,8 @@ export function YoutubePlayer() {
                 reloadRetriedForVideoRef.current = null
                 clearBotWallTimer()
                 clearFailureTimer()
+                ensureUnmuted(playerRef.current)
+                ensureNativeAudiblePlayback()
                 hydrateDurationIfNeeded(playerRef.current)
                 setPlayingRef.current(true)
                 return
@@ -620,7 +656,8 @@ export function YoutubePlayer() {
         loadedTrackIdRef.current = curTrackId
         try {
           if (shouldPlay) {
-            kickNativeIframePlayback()
+            armNativeTrackSwitch()
+            ensureUnmuted(p)
             p.loadVideoById(curYoutubeId)
             armBotWallWatch()
           } else {
@@ -644,8 +681,10 @@ export function YoutubePlayer() {
             void ensurePlayer()
             return
           }
-          kickNativeIframePlayback()
+          armNativeTrackSwitch()
+          ensureUnmuted(p)
           p.playVideo()
+          ensureNativeAudiblePlayback()
           if (!sawPlayingRef.current) armBotWallWatch()
         } catch {
           destroyPlayerInstance()

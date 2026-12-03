@@ -322,7 +322,7 @@
   let savedPlaybackRate = 1;
   let lastSkippedSrc = '';
 
-  function restoreVideoAfterAd(video) {
+  function restoreVideoAfterAd(video, playerEl) {
     if (!inAdState) return;
     inAdState = false;
     lastSkippedSrc = '';
@@ -337,6 +337,11 @@
     try {
       if (video.muted !== savedMuted) {
         video.muted = savedMuted;
+      }
+      if (!savedMuted && playerEl && typeof playerEl.unMute === 'function') {
+        if (typeof playerEl.isMuted !== 'function' || playerEl.isMuted()) {
+          playerEl.unMute();
+        }
       }
     } catch {
       /* ignore */
@@ -536,7 +541,7 @@
 
       const video = playerEl.querySelector('video');
       if (!state.enabled) {
-        restoreVideoAfterAd(video);
+        restoreVideoAfterAd(video, playerEl);
         return;
       }
 
@@ -586,7 +591,7 @@
           }
         }
       } else if (inAdState) {
-        restoreVideoAfterAd(video);
+        restoreVideoAfterAd(video, playerEl);
       }
     }
 

@@ -116,7 +116,136 @@
   const retryTimerMap = new WeakMap();
   const attachedElements = new WeakSet();
   const handledEvents = new WeakSet();
+  const reengagingAudioRenderer = new WeakSet();
+  const lastReengageTs = new WeakMap();
   let lastReportedPlaying = null;
+  let isSinkHostedYouTubeEmbed = false;
+
+  function detectInitialSinkYouTubeEmbed() {
+    if (window === window.top) return false;
+    try {
+      const host = (window.location.hostname || '').toLowerCase();
+      if (!(host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be')) {
+        return false;
+      }
+      const ref = (document.referrer || '').toLowerCase();
+      const search = (window.location.search || '').toLowerCase();
+      return (
+        ref.includes('127.0.0.1') ||
+        ref.includes('localhost') ||
+        search.includes('127.0.0.1') ||
+        search.includes('localhost')
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+  isSinkHostedYouTubeEmbed = detectInitialSinkYouTubeEmbed();
+
+  function isSinkManagedAudioFrame() {
+    return isSinkHostedYouTubeEmbed || window.__sinkIsAccountPlaybackWebView === true;
+  }
+
+  function isShowingYouTubeAd() {
+    if (!isYouTubeHost()) return false;
+    try {
+      const playerEl =
+        document.getElementById('movie_player') ||
+        document.querySelector('.html5-video-player');
+      if (!playerEl) return false;
+      return (
+        playerEl.classList.contains('ad-showing') ||
+        playerEl.classList.contains('ad-interrupting') ||
+        Boolean(playerEl.querySelector('.ytp-ad-player-overlay, .ytp-ad-preview-container'))
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function reengageSilentAudioRenderer(el) {
+    if (!el || el.paused || el.ended || isExplicitUserPauseActive() || audioInterruptionActive) return;
+    if (reengagingAudioRenderer.has(el)) return;
+    const now = Date.now();
+    const prev = lastReengageTs.get(el) || 0;
+    if (now - prev < 1500) return;
+
+    lastReengageTs.set(el, now);
+    reengagingAudioRenderer.add(el);
+    try {
+      originalPause.call(el);
+    } catch (_) {
+      reengagingAudioRenderer.delete(el);
+      return;
+    }
+    window.setTimeout(() => {
+      reengagingAudioRenderer.delete(el);
+      if (isExplicitUserPauseActive() || audioInterruptionActive || el.ended) return;
+      try {
+        if (el.muted) el.muted = false;
+        if (el.volume === 0) el.volume = 1;
+      } catch (_) {}
+      safeCallOriginalPlay(el);
+      kickYouTubeInternalPlayer();
+      resumeSuspendedAudioContexts();
+    }, 60);
+  }
+
+  function ensureElementAudible(el, allowReengage) {
+    if (!el || !isMediaElement(el)) return false;
+    if (!isSinkManagedAudioFrame() || isShowingYouTubeAd()) return false;
+
+    let wasSilent = false;
+    try {
+      const mp = isYouTubeHost() ? document.getElementById('movie_player') : null;
+      if (mp) {
+        if (typeof mp.isMuted === 'function' && mp.isMuted()) {
+          wasSilent = true;
+          if (typeof mp.unMute === 'function') mp.unMute();
+        }
+        if (typeof mp.getVolume === 'function') {
+          const mpVol = Number(mp.getVolume());
+          if (!Number.isFinite(mpVol) || mpVol <= 0) {
+            wasSilent = true;
+            if (typeof mp.setVolume === 'function') mp.setVolume(100);
+          }
+        }
+      }
+      if (el.muted) {
+        wasSilent = true;
+        el.muted = false;
+      }
+      if (typeof el.volume === 'number' && el.volume <= 0) {
+        wasSilent = true;
+        el.volume = 1;
+      }
+      if (typeof el.playbackRate === 'number' && el.playbackRate > 4) {
+        el.playbackRate = 1;
+      }
+      if (el.audioTracks && el.audioTracks.length > 0) {
+        let anyEnabled = false;
+        for (let i = 0; i < el.audioTracks.length; i++) {
+          if (el.audioTracks[i] && el.audioTracks[i].enabled) {
+            anyEnabled = true;
+            break;
+          }
+        }
+        if (!anyEnabled && el.audioTracks[0]) {
+          wasSilent = true;
+          el.audioTracks[0].enabled = true;
+        }
+      }
+    } catch (_) {}
+
+    resumeSuspendedAudioContexts();
+    // On iOS WKWebView MSE, starting playback while muted can leave AVSampleBufferAudioRenderer
+    // unattached even after flipping `muted = false`. A single guarded 60ms pause->play re-engages
+    // the hardware audio renderer without letting YouTube/React flip UI state to paused.
+    if (wasSilent && allowReengage && !el.paused && !el.ended) {
+      reengageSilentAudioRenderer(el);
+    }
+    return wasSilent;
+  }
 
   function isExplicitUserPauseActive() {
     return Date.now() < explicitUserPauseUntil;
@@ -190,6 +319,14 @@
       }
       const mp = document.getElementById('movie_player');
       if (mp && typeof mp.playVideo === 'function') {
+        if (isSinkManagedAudioFrame() && !isShowingYouTubeAd()) {
+          if (typeof mp.isMuted === 'function' && mp.isMuted() && typeof mp.unMute === 'function') {
+            mp.unMute();
+          }
+          if (typeof mp.getVolume === 'function' && Number(mp.getVolume()) <= 0 && typeof mp.setVolume === 'function') {
+            mp.setVolume(100);
+          }
+        }
         const st = typeof mp.getPlayerState === 'function' ? mp.getPlayerState() : 2;
         if (st === 2 || st === -1 || st === 5) {
           mp.playVideo();
@@ -1121,6 +1258,14 @@
     resumeAttempts.set(el, 0);
     lastUnexpectedPauseTs.delete(el);
     enforceTrackSwitchMediaSession();
+    ensureElementAudible(el, true);
+    if (isSinkManagedAudioFrame()) {
+      window.setTimeout(() => {
+        if (!el.paused && !el.ended) {
+          ensureElementAudible(el, true);
+        }
+      }, 350);
+    }
     if (preferredMediaMetadata) {
       applyMediaMetadata(Object.assign({}, preferredMediaMetadata, { isPlaying: true }));
     } else {
@@ -1131,6 +1276,15 @@
       if (navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
     } catch (_) {}
     reportMediaState(el, true);
+  }
+
+  function handleElementVolumeChange(el, event) {
+    if (!isMediaElement(el) || markEventHandled(event)) return;
+    if (!el.paused && !el.ended && isSinkManagedAudioFrame() && !isShowingYouTubeAd()) {
+      if (el.muted || el.volume === 0) {
+        ensureElementAudible(el, true);
+      }
+    }
   }
 
   function handleElementLoadStart(el, event) {
@@ -1160,10 +1314,18 @@
       requestParentMediaMetadataIfNeeded();
     }
     syncMediaSessionPositionState(el);
+    // On YouTube MSE streams, `loadedmetadata` fires when only video init metadata is parsed
+    // (before audio SourceBuffer frames and YouTube's internal unmute/audio-track setup complete).
+    // Starting raw <video>.play() during capture-phase `loadedmetadata` can start WebKit's video
+    // clock with a silent audio renderer; wait for `canplay` / `canplaythrough` instead.
+    if (event && event.type === 'loadedmetadata' && isYouTubeHost()) {
+      return;
+    }
+
     // If a track switch was just requested (from UI or Lock Screen), YouTube's loadVideoById
-    // calls .pause() while tearing down the previous video before firing loadedmetadata/canplay
-    // for the new track. Clear that stale pause flag and kick playback immediately (an explicit
-    // userPause command clears lastTrackSwitchTs = 0 so it is never overridden).
+    // calls .pause() while tearing down the previous video before firing canplay/canplaythrough
+    // for the new track. Clear that stale pause flag and kick playback via movie_player first
+    // (an explicit userPause command clears lastTrackSwitchTs = 0 so it is never overridden).
     if (
       config.enabled &&
       config.preventWebKitPause &&
@@ -1175,8 +1337,11 @@
       userHitPause.set(el, false);
       wasPlaying.set(el, true);
       resumeAttempts.set(el, 0);
-      safeCallOriginalPlay(el);
+      ensureElementAudible(el, false);
       kickYouTubeInternalPlayer();
+      if (el.paused) {
+        safeCallOriginalPlay(el);
+      }
       resumeSuspendedAudioContexts();
       scheduleElementResumeRetries(el);
     }
@@ -1191,6 +1356,18 @@
   function handleElementPause(el, event) {
     if (!isMediaElement(el) || markEventHandled(event)) return;
     attachMediaListeners(el);
+
+    if (reengagingAudioRenderer.has(el)) {
+      if (event) {
+        try {
+          event.stopImmediatePropagation();
+        } catch (_) {}
+        try {
+          event.stopPropagation();
+        } catch (_) {}
+      }
+      return;
+    }
 
     const realHiddenNow = readRealHidden();
     if (realHiddenNow && !lastRealHidden) {
@@ -1328,6 +1505,7 @@
     el.addEventListener('seeked', (e) => handleElementPositionEvent(el, e, false), true);
     el.addEventListener('durationchange', (e) => handleElementPositionEvent(el, e, false), true);
     el.addEventListener('ratechange', (e) => handleElementPositionEvent(el, e, false), true);
+    el.addEventListener('volumechange', (e) => handleElementVolumeChange(el, e), true);
     el.addEventListener('timeupdate', (e) => handleElementPositionEvent(el, e, true), true);
     el.addEventListener('webkitpresentationmodechanged', handlePiPPresentationMode, true);
   }
@@ -1347,6 +1525,7 @@
     document.addEventListener('seeked', (e) => handleElementPositionEvent(e.target, e, false), true);
     document.addEventListener('durationchange', (e) => handleElementPositionEvent(e.target, e, false), true);
     document.addEventListener('ratechange', (e) => handleElementPositionEvent(e.target, e, false), true);
+    document.addEventListener('volumechange', (e) => handleElementVolumeChange(e.target, e), true);
     document.addEventListener('timeupdate', (e) => handleElementPositionEvent(e.target, e, true), true);
     document.addEventListener('webkitpresentationmodechanged', handlePiPPresentationMode, true);
   }
@@ -1501,10 +1680,28 @@
     }
 
     if (cmd === 'armTrackSwitchPlayback') {
+      if (window !== window.top && isYouTubeHost()) {
+        isSinkHostedYouTubeEmbed = true;
+      }
       explicitUserPauseUntil = 0;
       armTrackSwitchPlayback();
       enforceTrackSwitchMediaSession();
       broadcastToChildFrames('armTrackSwitchPlayback');
+      return;
+    }
+
+    if (cmd === 'ensureAudiblePlayback') {
+      if (window !== window.top && isYouTubeHost()) {
+        isSinkHostedYouTubeEmbed = true;
+      }
+      const target = findPrimaryMediaElement();
+      if (target) {
+        ensureElementAudible(target, true);
+      } else {
+        kickYouTubeInternalPlayer();
+        resumeSuspendedAudioContexts();
+      }
+      broadcastToChildFrames('ensureAudiblePlayback');
       return;
     }
 
@@ -1513,13 +1710,17 @@
       armTrackSwitchPlayback();
       enforceTrackSwitchMediaSession();
       if (window !== window.top && isYouTubeHost()) {
-        // First use YouTube's idempotent internal player API (never toggles a playing video to pause).
+        isSinkHostedYouTubeEmbed = true;
+        // First use YouTube's idempotent internal player API (unmutes & never toggles playing -> paused).
         kickYouTubeInternalPlayer();
         const target = findPrimaryMediaElement();
-        if (target && target.paused && !target.ended && target.readyState >= 1) {
+        if (target && !target.paused && !target.ended) {
+          ensureElementAudible(target, true);
+        } else if (target && target.paused && !target.ended && target.readyState >= 2) {
           userHitPause.set(target, false);
           wasPlaying.set(target, true);
           resumeAttempts.set(target, 0);
+          ensureElementAudible(target, false);
           safeCallOriginalPlay(target);
           resumeSuspendedAudioContexts();
         } else if (!target || (target.paused && target.readyState === 0)) {
@@ -1592,6 +1793,9 @@
     }
 
     if (cmd === 'updateMediaMetadata' && payload && typeof payload === 'object') {
+      if (window !== window.top && isYouTubeHost()) {
+        isSinkHostedYouTubeEmbed = true;
+      }
       applyMediaMetadata(payload);
       broadcastToChildFrames('updateMediaMetadata', payload);
       return;
@@ -1678,6 +1882,7 @@
     isInBackgroundLock: () => isInBackgroundLock(),
     isExplicitUserPause: () => isExplicitUserPauseActive(),
     armTrackSwitchPlayback: () => handleCommand('armTrackSwitchPlayback'),
+    ensureAudiblePlayback: () => handleCommand('ensureAudiblePlayback'),
     markRemoteCommandHandled: (action) => handleCommand('markRemoteCommandHandled', { action }),
     kickIframePlay: () => handleCommand('kickIframePlay'),
     nextTrack: () => handleRemoteTrackSwitch('next'),

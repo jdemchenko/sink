@@ -2301,6 +2301,172 @@ try {
 
     assert.equal(switchAudit.sawTrackEnded, true, 'Natural <video> ended event must post trackEnded to native Swift for UIBackgroundTask')
     assert.equal(switchAudit.siteSawPauseDuringSwitch, 0, 'Internal loadVideoById video.pause() during track switch must NOT poison userHitPause or let transient pause stall the next track')
+
+    // -----------------------------------------------------------------------
+    // 16. Silent-start regression test:
+    //     (a) YoutubePlayer passes mute:0 and calls unMute() + setVolume(100) on start/PLAYING
+    //     (b) Sink-managed audio playback unmutes a silently-playing video and runs guarded
+    //         pause->play audio-renderer re-engage without leaking `pause` to site JS
+    //     (c) Non-Sink browser tabs still preserve intentional user mute
+    // -----------------------------------------------------------------------
+    const audiblePage = await context.newPage()
+    await audiblePage.addInitScript(() => {
+      window.__audibleYtCalls = []
+      let fakeMuted = true
+      let fakeVolume = 0
+      window.YT = {
+        PlayerState: { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+        Player: function MockAudibleYT(el, opts) {
+          window.__audibleYtCalls.push({ op: 'ctor', videoId: opts.videoId, mute: opts.playerVars?.mute })
+          const inst = {
+            getIframe: () => el,
+            getDuration: () => 200,
+            getCurrentTime: () => 3,
+            getPlayerState: () => 1,
+            getVideoData: () => ({ video_id: opts.videoId }),
+            isMuted: () => fakeMuted,
+            unMute: () => {
+              fakeMuted = false
+              window.__audibleYtCalls.push({ op: 'unMute' })
+            },
+            getVolume: () => fakeVolume,
+            setVolume: (v) => {
+              fakeVolume = v
+              window.__audibleYtCalls.push({ op: 'setVolume', v })
+            },
+            loadVideoById: (id) => {
+              window.__audibleYtCalls.push({ op: 'loadVideoById', id })
+            },
+            playVideo: () => {
+              window.__audibleYtCalls.push({ op: 'playVideo' })
+              setTimeout(() => opts.events?.onStateChange?.({ data: 1 }), 25)
+            },
+            pauseVideo: () => {
+              window.__audibleYtCalls.push({ op: 'pauseVideo' })
+            },
+            destroy: () => {},
+          }
+          setTimeout(() => opts.events?.onReady?.({ target: inst }), 25)
+          return inst
+        },
+      }
+      window.localStorage.setItem(
+        'sink.library.v1',
+        JSON.stringify({
+          playlists: [{ id: 'pl-aud', name: 'Aud', description: '', trackIds: ['aud-1'], createdAt: '2026-01-01T00:00:00Z' }],
+          tracks: {
+            'aud-1': { id: 'aud-1', title: 'Audible Track', artist: 'Artist', durationSec: 200, youtubeId: 'ytAUD111111', matchStatus: 'matched' },
+          },
+        }),
+      )
+    })
+    await audiblePage.addInitScript(mediaScript)
+    await audiblePage.addInitScript(sinkBridgeScript)
+    await audiblePage.goto(`http://127.0.0.1:${port}/app/library`, { waitUntil: 'networkidle' })
+    const audibleSpaAudit = await audiblePage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      window.__sinkExtension.playTrackById('aud-1', ['aud-1'])
+      await wait(220)
+      return {
+        ytCalls: window.__audibleYtCalls,
+        isPlaying: window.__sinkApp?.getState()?.player?.isPlaying,
+      }
+    })
+    await audiblePage.close()
+
+    assert.equal(
+      audibleSpaAudit.ytCalls.some((c) => c.op === 'ctor' && c.mute === 0),
+      true,
+      `YoutubePlayer MUST pass playerVars.mute = 0 (got: ${JSON.stringify(audibleSpaAudit.ytCalls)})`,
+    )
+    assert.equal(
+      audibleSpaAudit.ytCalls.some((c) => c.op === 'unMute'),
+      true,
+      `YoutubePlayer MUST unMute() when player starts muted (got: ${JSON.stringify(audibleSpaAudit.ytCalls)})`,
+    )
+    assert.equal(
+      audibleSpaAudit.ytCalls.some((c) => c.op === 'setVolume' && c.v === 100),
+      true,
+      `YoutubePlayer MUST restore volume to 100 when volume === 0 (got: ${JSON.stringify(audibleSpaAudit.ytCalls)})`,
+    )
+    assert.equal(audibleSpaAudit.isPlaying, true)
+
+    // Verify Sink-managed media frame unmutes & re-engages WebKit audio renderer without leaking pause,
+    // while regular browser tabs preserve intentional mute.
+    const reengagePage = await context.newPage()
+    await reengagePage.addInitScript(() => {
+      let rawPauses = 0
+      let rawPlays = 0
+      const origPause = HTMLMediaElement.prototype.pause
+      const origPlay = HTMLMediaElement.prototype.play
+      HTMLMediaElement.prototype.pause = function () {
+        rawPauses += 1
+        window.__rawPauseCount = rawPauses
+        return origPause.apply(this, arguments)
+      }
+      HTMLMediaElement.prototype.play = function () {
+        rawPlays += 1
+        window.__rawPlayCount = rawPlays
+        return Promise.resolve()
+      }
+      window.__rawPauseCount = 0
+      window.__rawPlayCount = 0
+      window.__origPlayRef = origPlay
+    })
+    await reengagePage.addInitScript(mediaScript)
+    await reengagePage.goto(
+      `data:text/html;charset=utf-8,${encodeURIComponent('<!doctype html><html><body><video id="v" muted playsinline></video></body></html>')}`,
+    )
+    const reengageAudit = await reengagePage.evaluate(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      const v = document.getElementById('v')
+      let pausedState = false
+      Object.defineProperty(v, 'paused', {
+        configurable: true,
+        get: () => pausedState,
+      })
+      Object.defineProperty(v, 'ended', {
+        configurable: true,
+        get: () => false,
+      })
+      let sitePauseEvents = 0
+      v.addEventListener('pause', () => {
+        sitePauseEvents += 1
+      })
+
+      // 1. Regular browser tab (NOT Sink-managed): muted stays true!
+      v.muted = true
+      v.dispatchEvent(new Event('play', { bubbles: false }))
+      const mutedInRegularTab = v.muted
+
+      // 2. Sink-managed playback (e.g. 18+ account WebView or Sink YouTube embed):
+      //    starts playing while muted -> MUST unmute and run 60ms guarded pause->play re-engage
+      window.__sinkIsAccountPlaybackWebView = true
+      v.muted = true
+      v.volume = 0
+      const pausesBefore = window.__rawPauseCount
+      const playsBefore = window.__rawPlayCount
+      v.dispatchEvent(new Event('play', { bubbles: false }))
+      // Simulate synthetic pause event emitted by originalPause.call(el) during re-engage
+      v.dispatchEvent(new Event('pause', { bubbles: false }))
+      await wait(120)
+      return {
+        mutedInRegularTab,
+        mutedAfterSinkUnmute: v.muted,
+        volumeAfterSinkUnmute: v.volume,
+        reengagePaused: window.__rawPauseCount > pausesBefore,
+        reengageResumed: window.__rawPlayCount > playsBefore,
+        sitePauseEvents,
+      }
+    })
+    await reengagePage.close()
+
+    assert.equal(reengageAudit.mutedInRegularTab, true, 'Regular browser tab must respect intentional video.muted')
+    assert.equal(reengageAudit.mutedAfterSinkUnmute, false, 'Sink-managed playback must unmute a muted playing video')
+    assert.equal(reengageAudit.volumeAfterSinkUnmute, 1, 'Sink-managed playback must restore zero volume to 1')
+    assert.equal(reengageAudit.reengagePaused, true, 'Muted playing video must trigger guarded pause->play audio renderer re-engage')
+    assert.equal(reengageAudit.reengageResumed, true, 'Guarded audio renderer re-engage must resume playback after 60ms')
+    assert.equal(reengageAudit.sitePauseEvents, 0, 'Guarded audio renderer re-engage must NOT leak pause event to site/React')
   } finally {
     server.close()
   }

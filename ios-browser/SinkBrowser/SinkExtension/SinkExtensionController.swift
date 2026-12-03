@@ -464,6 +464,36 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
     func playTrack(_ track: SinkTrack, in playlist: SinkPlaylist? = nil) {
         let resolvedPlaylist = playlist ?? library.playlists.first(where: { $0.trackIds.contains(track.id) })
         let rawQueue = resolvedPlaylist?.trackIds ?? [track.id]
+        playTrack(track, queueIds: rawQueue)
+    }
+
+    /// Plays `track` with an explicit track list (such as the full "Все треки" library view)
+    /// as the active playback queue.
+    func playTrack(_ track: SinkTrack, inTracks customTracks: [SinkTrack]) {
+        playTrack(track, queueIds: customTracks.map(\.id))
+    }
+
+    func shuffleTracks(_ customTracks: [SinkTrack]) {
+        let playableIds = dedupePlayableIds(customTracks.map(\.id))
+        guard !playableIds.isEmpty else { return }
+        let shuffledIds = playableIds.shuffled()
+        guard let firstId = shuffledIds.first, let firstTrack = library.tracks[firstId] else { return }
+        player.shuffle = true
+        player.orderedQueue = playableIds
+        player.queue = shuffledIds
+        player.currentTrackId = firstId
+        player.positionSec = 0
+        player.isPlaying = true
+        player.embedError = nil
+        optimisticExpectedTrackId = firstId
+        optimisticPlayerGuardUntil = Date().addingTimeInterval(isAppReady ? 2.5 : 4.5)
+        persistCachedPlayerSnapshot(player)
+
+        syncCurrentLibraryIfNeeded()
+        sendPlayTrackCommand(track: firstTrack, queue: shuffledIds)
+    }
+
+    private func playTrack(_ track: SinkTrack, queueIds rawQueue: [String]) {
         let playableQueue = dedupePlayableIds(rawQueue)
         let queue: [String]
         if playableQueue.isEmpty {

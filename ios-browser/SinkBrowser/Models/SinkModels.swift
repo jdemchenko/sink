@@ -57,6 +57,25 @@ struct SinkLibraryState: Codable {
         playlist.trackIds.compactMap { tracks[$0] }
     }
 
+    /// Deduplicated list of every track in the library (preserving playlist order, plus any ungrouped tracks).
+    var allTracks: [SinkTrack] {
+        var seen = Set<String>()
+        var result: [SinkTrack] = []
+        for playlist in playlists {
+            for id in playlist.trackIds where !seen.contains(id) {
+                if let track = tracks[id] {
+                    seen.insert(id)
+                    result.append(track)
+                }
+            }
+        }
+        let remaining = tracks.values
+            .filter { !seen.contains($0.id) }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        result.append(contentsOf: remaining)
+        return result
+    }
+
     func coverArtworkURL(for playlist: SinkPlaylist) -> URL? {
         tracks(for: playlist).compactMap(\.effectiveArtworkURL).first
     }
@@ -64,7 +83,10 @@ struct SinkLibraryState: Codable {
     /// Mirrors Sink web app's `findSharedArtworkUrls`: if 3+ tracks share an identical cover URL
     /// (typically a playlist-level fallback image), hide it on individual rows so covers stay distinct.
     func sharedArtworkURLs(for playlist: SinkPlaylist) -> Set<String> {
-        let items = tracks(for: playlist)
+        sharedArtworkURLs(for: tracks(for: playlist))
+    }
+
+    func sharedArtworkURLs(for items: [SinkTrack]) -> Set<String> {
         guard items.count >= 3 else { return [] }
         var counts: [String: Int] = [:]
         for item in items {

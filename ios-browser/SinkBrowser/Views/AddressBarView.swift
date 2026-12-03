@@ -32,55 +32,91 @@ struct AddressBarView: View {
                     .accessibilityLabel("Безопасность и настройки сайта")
                 }
 
-                // Main Omnibar Field
+                // Main Omnibar Field — calm domain display at rest, full URL editor on tap
                 HStack(spacing: 6) {
                     if isEditing {
                         Image(systemName: "magnifyingglass")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                    }
 
-                    TextField(
-                        tab.isPrivate ? "Приватный поиск или адрес" : "Поиск или адрес сайта",
-                        text: $addressText
-                    )
-                    .font(.subheadline)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.webSearch)
-                    .submitLabel(.go)
-                    .focused($fieldFocused)
-                    .onSubmit {
-                        let input = addressText
-                        isEditing = false
-                        fieldFocused = false
-                        coordinator.tabManager.load(input: input, in: tab)
-                    }
-                    .onChange(of: fieldFocused) { focused in
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            isEditing = focused
+                        TextField(
+                            tab.isPrivate ? "Приватный поиск или адрес" : "Поиск или адрес сайта",
+                            text: $addressText
+                        )
+                        .font(.subheadline)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.webSearch)
+                        .submitLabel(.go)
+                        .focused($fieldFocused)
+                        .onAppear {
+                            if isEditing {
+                                DispatchQueue.main.async {
+                                    fieldFocused = true
+                                }
+                            }
                         }
-                        if focused {
-                            addressText = tab.url?.absoluteString ?? ""
+                        .onSubmit {
+                            let input = addressText
+                            isEditing = false
+                            fieldFocused = false
+                            coordinator.tabManager.load(input: input, in: tab)
                         }
-                    }
-                    .onChange(of: isEditing) { editing in
-                        if fieldFocused != editing {
-                            fieldFocused = editing
+                        .onChange(of: fieldFocused) { focused in
+                            if !focused && isEditing {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    isEditing = false
+                                }
+                            }
                         }
-                    }
 
-                    if isEditing && !addressText.isEmpty {
+                        if !addressText.isEmpty {
+                            Button {
+                                addressText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .accessibilityLabel("Очистить адрес")
+                        }
+                    } else {
                         Button {
-                            addressText = ""
+                            addressText = tab.url?.absoluteString ?? ""
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                isEditing = true
+                            }
+                            DispatchQueue.main.async {
+                                fieldFocused = true
+                            }
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 6) {
+                                if tab.isStartPage {
+                                    Text(tab.isPrivate ? "Приватный поиск или адрес" : "Поиск в \(coordinator.settings.searchEngine.displayName) или адрес")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                } else {
+                                    Text(tab.displayHost)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tab.isStartPage ? "Поиск или адрес сайта" : "Адрес: \(tab.displayHost)")
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .onChange(of: isEditing) { editing in
+                    if fieldFocused != editing {
+                        fieldFocused = editing
+                    }
+                }
 
                 // Right action inside omnibar
                 if isEditing {
@@ -186,6 +222,12 @@ struct OmnibarSuggestionsOverlay: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var looksLikeURL: Bool {
+        guard !trimmed.isEmpty, !trimmed.contains(" ") else { return false }
+        let lower = trimmed.lowercased()
+        return lower.hasPrefix("http://") || lower.hasPrefix("https://") || trimmed.contains(".")
+    }
+
     private var matchingBookmarks: [BookmarkItem] {
         guard !trimmed.isEmpty else {
             return Array(coordinator.bookmarksStore.quickDialItems.prefix(4))
@@ -212,10 +254,38 @@ struct OmnibarSuggestionsOverlay: View {
 
     var body: some View {
         List {
-            if !trimmed.isEmpty {
+            if trimmed.isEmpty && (UIPasteboard.general.hasURLs || UIPasteboard.general.hasStrings) {
                 Section {
                     Button {
-                        onSearchQuery(trimmed)
+                        if let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !raw.isEmpty {
+                            onSearchQuery(raw)
+                        }
+                    } label: {
+                        Label("Вставить и перейти", systemImage: "doc.on.clipboard")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(SinkTheme.teal)
+                    }
+                }
+            }
+
+            if !trimmed.isEmpty {
+                Section {
+                    if looksLikeURL {
+                        Button {
+                            onSearchQuery(trimmed)
+                        } label: {
+                            Label("Перейти на «\(trimmed)»", systemImage: "globe")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    }
+
+                    Button {
+                        if looksLikeURL, let searchURL = coordinator.settings.searchEngine.searchURL(for: trimmed) {
+                            onSelectURL(searchURL)
+                        } else {
+                            onSearchQuery(trimmed)
+                        }
                     } label: {
                         Label("Искать «\(trimmed)» в \(coordinator.settings.searchEngine.displayName)", systemImage: "magnifyingglass")
                     }
@@ -285,5 +355,6 @@ struct OmnibarSuggestionsOverlay: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
     }
 }

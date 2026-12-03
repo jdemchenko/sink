@@ -11,13 +11,14 @@ struct BookmarksHistoryView: View {
     @ObservedObject var historyStore: HistoryStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedSection: SectionTab = .bookmarks
+    @State private var selectedSection: SectionTab
     @State private var searchText = ""
 
-    init(coordinator: AppCoordinator) {
+    init(coordinator: AppCoordinator, initialSection: SectionTab = .bookmarks) {
         self.coordinator = coordinator
         self.bookmarksStore = coordinator.bookmarksStore
         self.historyStore = coordinator.historyStore
+        self._selectedSection = State(initialValue: initialSection)
     }
 
     var body: some View {
@@ -101,6 +102,17 @@ struct BookmarksHistoryView: View {
                             }
                         }
                     }
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                        if let url = item.url {
+                            Button {
+                                coordinator.tabManager.createTab(url: url, isPrivate: coordinator.tabManager.isPrivateMode, select: true)
+                                dismiss()
+                            } label: {
+                                Label("В новой вкладке", systemImage: "plus.square")
+                            }
+                            .tint(SinkTheme.tealBright)
+                        }
+                    }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             bookmarksStore.remove(item)
@@ -118,6 +130,7 @@ struct BookmarksHistoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private var historyList: some View {
@@ -153,6 +166,17 @@ struct BookmarksHistoryView: View {
                             .foregroundStyle(.secondary)
                         }
                     }
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                        if let url = entry.url {
+                            Button {
+                                coordinator.tabManager.createTab(url: url, isPrivate: coordinator.tabManager.isPrivateMode, select: true)
+                                dismiss()
+                            } label: {
+                                Label("В новой вкладке", systemImage: "plus.square")
+                            }
+                            .tint(SinkTheme.tealBright)
+                        }
+                    }
                     .swipeActions(edge: .trailing) {
                         Button(role: .destructive) {
                             historyStore.remove(entry)
@@ -164,5 +188,6 @@ struct BookmarksHistoryView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .scrollDismissesKeyboard(.interactively)
     }
 }

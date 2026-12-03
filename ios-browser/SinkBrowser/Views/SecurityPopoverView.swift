@@ -4,6 +4,7 @@ import UIKit
 struct SecurityPopoverView: View {
     @ObservedObject var tab: BrowserTab
     @ObservedObject var coordinator: AppCoordinator
+    @ObservedObject var settings: BrowserSettings
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -26,14 +27,11 @@ struct SecurityPopoverView: View {
                 }
 
                 Section("Управление страницей") {
-                    Toggle(isOn: Binding(
-                        get: { coordinator.settings.trackerBlockingEnabled },
-                        set: { coordinator.settings.trackerBlockingEnabled = $0 }
-                    )) {
+                    Toggle(isOn: $settings.trackerBlockingEnabled) {
                         VStack(alignment: .leading, spacing: 2) {
                             Label("Блокировка рекламы и трекеров", systemImage: "checkmark.shield")
-                            if coordinator.settings.blockedTrackersCount > 0 {
-                                Text("Заблокировано: \(coordinator.settings.blockedTrackersCount)")
+                            if settings.blockedTrackersCount > 0 {
+                                Text("Заблокировано: \(settings.blockedTrackersCount)")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -41,10 +39,7 @@ struct SecurityPopoverView: View {
                     }
                     .tint(SinkTheme.tealBright)
 
-                    Toggle(isOn: Binding(
-                        get: { coordinator.settings.backgroundAudioEnabled },
-                        set: { coordinator.settings.backgroundAudioEnabled = $0 }
-                    )) {
+                    Toggle(isOn: $settings.backgroundAudioEnabled) {
                         Label("Фоновый звук (Brave-режим)", systemImage: "waveform.circle")
                     }
                     .tint(SinkTheme.tealBright)
@@ -90,6 +85,13 @@ struct SecurityPopoverView: View {
                                     .foregroundStyle(SinkTheme.teal)
                             }
                         }
+
+                        Button {
+                            tab.returnToStartPage()
+                            dismiss()
+                        } label: {
+                            Label("На стартовую страницу", systemImage: "house")
+                        }
                     }
                 }
             }
@@ -104,7 +106,7 @@ struct SecurityPopoverView: View {
     }
 
     private var securitySummary: String {
-        let blockerLabel = coordinator.settings.trackerBlockingEnabled
+        let blockerLabel = settings.trackerBlockingEnabled
             ? "блокировщик рекламы активен"
             : "блокировщик рекламы отключён"
         if tab.isStartPage {

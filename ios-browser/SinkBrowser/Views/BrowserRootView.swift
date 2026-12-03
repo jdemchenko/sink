@@ -25,6 +25,10 @@ struct BrowserRootView: View {
         sink.sinkWebView != nil && !(coordinator.isSinkExtensionPresented && sink.selectedTab == .webApp)
     }
 
+    private var isMiniPlayerShowing: Bool {
+        settings.showFloatingSinkMiniPlayer && sink.hasActiveTrack && !isEditingAddress
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             // Persistent keep-alive host for Sink's WKWebView behind the opaque browser chrome.
@@ -54,7 +58,7 @@ struct BrowserRootView: View {
                 .id(currentTab.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if settings.showFloatingSinkMiniPlayer && sink.hasActiveTrack && !isEditingAddress {
+                if isMiniPlayerShowing {
                     SinkMiniPlayerBar(
                         sink: sink,
                         backgroundAudioEnabled: settings.backgroundAudioEnabled,
@@ -78,6 +82,7 @@ struct BrowserRootView: View {
                     tabCount: tabManager.visibleTabs.count,
                     isPrivateMode: tabManager.isPrivateMode,
                     isSinkPlaying: sink.player.isPlaying,
+                    hasActiveTrack: sink.hasActiveTrack,
                     isMiniPlayerVisible: settings.showFloatingSinkMiniPlayer
                 )
             }
@@ -94,7 +99,8 @@ struct BrowserRootView: View {
                     .padding(.vertical, 10)
                     .background(SinkTheme.ink.opacity(0.94), in: Capsule())
                     .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
-                    .padding(.bottom, 74)
+                    .padding(.bottom, isMiniPlayerShowing ? 136 : 74)
+                    .animation(.spring(response: 0.28, dampingFraction: 0.88), value: isMiniPlayerShowing)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(10)
             }
@@ -114,7 +120,10 @@ struct BrowserRootView: View {
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $coordinator.isBookmarksHistoryPresented) {
-            BookmarksHistoryView(coordinator: coordinator)
+            BookmarksHistoryView(
+                coordinator: coordinator,
+                initialSection: coordinator.bookmarksHistoryInitialTab
+            )
         }
         .sheet(isPresented: $coordinator.isDownloadsPresented) {
             DownloadsView(downloadManager: coordinator.downloadManager)
@@ -123,7 +132,7 @@ struct BrowserRootView: View {
             SettingsView(coordinator: coordinator, settings: settings)
         }
         .sheet(isPresented: $coordinator.isSecurityPopoverPresented) {
-            SecurityPopoverView(tab: currentTab, coordinator: coordinator)
+            SecurityPopoverView(tab: currentTab, coordinator: coordinator, settings: settings)
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
         }
@@ -181,10 +190,7 @@ private struct ActiveTabViewportView: View {
     var body: some View {
         ZStack(alignment: .top) {
             if tab.isStartPage {
-                StartPageView(coordinator: coordinator, onFocusAddressBar: {
-                    addressText = ""
-                    isEditingAddress = true
-                })
+                StartPageView(coordinator: coordinator)
             } else {
                 WebViewContainer(tab: tab, coordinator: coordinator)
                     .id(tab.id)

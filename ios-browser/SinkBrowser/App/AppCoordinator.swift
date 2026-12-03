@@ -30,6 +30,7 @@ final class AppCoordinator: ObservableObject {
     @Published var isTabSwitcherPresented: Bool = false
     @Published var isSinkExtensionPresented: Bool = false
     @Published var isBookmarksHistoryPresented: Bool = false
+    @Published var bookmarksHistoryInitialTab: BookmarksHistoryView.SectionTab = .bookmarks
     @Published var isDownloadsPresented: Bool = false
     @Published var isSettingsPresented: Bool = false
     @Published var isSecurityPopoverPresented: Bool = false
@@ -192,6 +193,16 @@ final class AppCoordinator: ObservableObject {
     func openSinkInBrowserTab() {
         isSinkExtensionPresented = false
         tabManager.createTab(url: settings.sinkBaseURL, isPrivate: false, select: true)
+    }
+
+    func openBookmarks() {
+        bookmarksHistoryInitialTab = .bookmarks
+        isBookmarksHistoryPresented = true
+    }
+
+    func openHistory() {
+        bookmarksHistoryInitialTab = .history
+        isBookmarksHistoryPresented = true
     }
 
     // MARK: - Find in Page

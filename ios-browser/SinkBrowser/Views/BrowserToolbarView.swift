@@ -7,12 +7,13 @@ struct BrowserToolbarView: View {
     let tabCount: Int
     let isPrivateMode: Bool
     let isSinkPlaying: Bool
+    let hasActiveTrack: Bool
     let isMiniPlayerVisible: Bool
 
     var body: some View {
         VStack(spacing: 0) {
             Divider()
-            HStack {
+            HStack(spacing: 2) {
                 // Back (with long-press back-list menu)
                 Menu {
                     if let list = tab.webView?.backForwardList.backList.reversed(), !list.isEmpty {
@@ -25,7 +26,9 @@ struct BrowserToolbarView: View {
                 } label: {
                     Image(systemName: "chevron.backward")
                         .font(.title3.weight(.medium))
+                        .foregroundStyle(tab.canGoBack ? Color.primary : Color.secondary.opacity(0.38))
                         .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                 } primaryAction: {
                     if tab.canGoBack {
                         tab.webView?.goBack()
@@ -46,7 +49,9 @@ struct BrowserToolbarView: View {
                 } label: {
                     Image(systemName: "chevron.forward")
                         .font(.title3.weight(.medium))
+                        .foregroundStyle(tab.canGoForward ? Color.primary : Color.secondary.opacity(0.38))
                         .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                 } primaryAction: {
                     if tab.canGoForward {
                         tab.webView?.goForward()
@@ -55,34 +60,96 @@ struct BrowserToolbarView: View {
                 .disabled(!tab.canGoForward)
                 .accessibilityLabel("Вперёд")
 
-                // Center: Built-in Синк Extension Button
-                Button {
-                    coordinator.openSinkExtension(tab: isSinkPlaying ? .player : .library)
+                // Center: Logo-only Синк button (tap opens Sink; long-press opens quick playback & panel actions)
+                Menu {
+                    if hasActiveTrack {
+                        Section {
+                            Button {
+                                coordinator.sinkExtension.togglePlay()
+                            } label: {
+                                Label(
+                                    isSinkPlaying ? "Пауза" : "Продолжить",
+                                    systemImage: isSinkPlaying ? "pause.fill" : "play.fill"
+                                )
+                            }
+                            Button {
+                                coordinator.sinkExtension.nextTrack()
+                            } label: {
+                                Label("Следующий трек", systemImage: "forward.end.fill")
+                            }
+                        }
+                    }
+
+                    Section {
+                        Button {
+                            coordinator.openSinkExtension(tab: .player)
+                        } label: {
+                            Label("Плеер", systemImage: "waveform.circle")
+                        }
+                        Button {
+                            coordinator.openSinkExtension(tab: .library)
+                        } label: {
+                            Label("Медиатека", systemImage: "music.note.list")
+                        }
+                        Button {
+                            coordinator.openSinkExtension(tab: .importLink)
+                        } label: {
+                            Label("Импорт ссылки", systemImage: "link.badge.plus")
+                        }
+                    }
+
+                    Section {
+                        Button {
+                            let nextVisible = !isMiniPlayerVisible
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+                                coordinator.settings.showFloatingSinkMiniPlayer = nextVisible
+                            }
+                            coordinator.showToast(nextVisible ? "Мини-плеер показан" : "Мини-плеер скрыт")
+                        } label: {
+                            Label(
+                                isMiniPlayerVisible ? "Скрыть мини-плеер" : "Показать мини-плеер",
+                                systemImage: isMiniPlayerVisible ? "chevron.down.circle" : "music.note"
+                            )
+                        }
+                    }
                 } label: {
-                    HStack(spacing: 6) {
-                        SinkWaveGlyph(size: 18, color: .white)
-                        Text("Синк")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
+                    ZStack(alignment: .topTrailing) {
+                        ZStack {
+                            Capsule()
+                                .fill(isSinkPlaying ? SinkTheme.tealGradient : SinkTheme.brandGradient)
+                            SinkWaveGlyph(size: 21, color: isSinkPlaying ? .white : SinkTheme.tealSoft)
+                        }
+                        .frame(width: 48, height: 34)
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    isSinkPlaying ? SinkTheme.tealSoft.opacity(0.65) : SinkTheme.tealBright.opacity(0.45),
+                                    lineWidth: 1
+                                )
+                        )
+                        .shadow(
+                            color: isSinkPlaying ? SinkTheme.tealBright.opacity(0.32) : .black.opacity(0.14),
+                            radius: isSinkPlaying ? 6 : 3,
+                            y: 2
+                        )
+
                         if isSinkPlaying {
                             Circle()
                                 .fill(SinkTheme.tealSoft)
-                                .frame(width: 6, height: 6)
+                                .frame(width: 8, height: 8)
+                                .overlay(
+                                    Circle()
+                                        .stroke(SinkTheme.ink, lineWidth: 1.5)
+                                )
+                                .offset(x: 2, y: -2)
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(
-                        isSinkPlaying ? SinkTheme.tealGradient : SinkTheme.brandGradient,
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(SinkTheme.tealBright.opacity(0.5), lineWidth: 1)
-                    )
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+                } primaryAction: {
+                    coordinator.openSinkExtension(tab: hasActiveTrack ? .player : .library)
                 }
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel("Открыть расширение Синк")
+                .accessibilityLabel(isSinkPlaying ? "Синк · воспроизведение" : "Открыть Синк")
 
                 // Tabs Switcher with live count badge
                 Menu {
@@ -113,6 +180,7 @@ struct BrowserToolbarView: View {
                             .foregroundStyle(isPrivateMode ? SinkTheme.privatePurple : .primary)
                     }
                     .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
                 } primaryAction: {
                     tab.captureSnapshot()
                     coordinator.isTabSwitcherPresented = true
@@ -126,6 +194,14 @@ struct BrowserToolbarView: View {
                             coordinator.tabManager.createTab(isPrivate: false, select: true)
                         } label: {
                             Label("Новая вкладка", systemImage: "plus.square")
+                        }
+
+                        if !tab.isStartPage {
+                            Button {
+                                tab.returnToStartPage()
+                            } label: {
+                                Label("На стартовую", systemImage: "house")
+                            }
                         }
 
                         if let url = tab.url {
@@ -166,9 +242,15 @@ struct BrowserToolbarView: View {
 
                     Section {
                         Button {
-                            coordinator.isBookmarksHistoryPresented = true
+                            coordinator.openBookmarks()
                         } label: {
-                            Label("Закладки и история", systemImage: "book")
+                            Label("Закладки", systemImage: "bookmark")
+                        }
+
+                        Button {
+                            coordinator.openHistory()
+                        } label: {
+                            Label("История", systemImage: "clock")
                         }
 
                         Button {
@@ -181,7 +263,9 @@ struct BrowserToolbarView: View {
                                 systemImage: "arrow.down.circle"
                             )
                         }
+                    }
 
+                    Section("Синк") {
                         Button {
                             coordinator.openSinkExtension(tab: .importLink)
                         } label: {
@@ -213,6 +297,7 @@ struct BrowserToolbarView: View {
                     Image(systemName: "ellipsis")
                         .font(.title3.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Меню браузера")
             }

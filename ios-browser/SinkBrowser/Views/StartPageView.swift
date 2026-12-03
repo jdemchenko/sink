@@ -6,15 +6,13 @@ struct StartPageView: View {
     @ObservedObject var bookmarks: BookmarksStore
     @ObservedObject var history: HistoryStore
     @ObservedObject var sink: SinkExtensionController
-    let onFocusAddressBar: () -> Void
 
-    init(coordinator: AppCoordinator, onFocusAddressBar: @escaping () -> Void) {
+    init(coordinator: AppCoordinator) {
         self.coordinator = coordinator
         self.settings = coordinator.settings
         self.bookmarks = coordinator.bookmarksStore
         self.history = coordinator.historyStore
         self.sink = coordinator.sinkExtension
-        self.onFocusAddressBar = onFocusAddressBar
     }
 
     private let columns = [
@@ -56,22 +54,6 @@ struct StartPageView: View {
                     }
                 }
 
-                // Quick search button
-                Button(action: onFocusAddressBar) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                        Text("Введите адрес или запрос в \(settings.searchEngine.displayName)…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(SinkTheme.surfaceCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
                 // Built-in Sink Extension Card
                 sinkFeatureCard
 
@@ -82,7 +64,7 @@ struct StartPageView: View {
                             .font(.headline)
                         Spacer()
                         Button("Все закладки") {
-                            coordinator.isBookmarksHistoryPresented = true
+                            coordinator.openBookmarks()
                         }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(SinkTheme.teal)
@@ -94,7 +76,7 @@ struct StartPageView: View {
                                 if item.title == "Синк" ||
                                     item.urlString.lowercased().contains("127.0.0.1") ||
                                     BrowserSettings.isBlockedLegacyRemoteHost(item.urlString) {
-                                    coordinator.tabManager.load(url: settings.sinkBaseURL)
+                                    coordinator.openSinkExtension(tab: sink.hasActiveTrack ? .player : .library)
                                 } else if let url = item.url {
                                     coordinator.tabManager.load(url: url)
                                 }
@@ -159,7 +141,7 @@ struct StartPageView: View {
                                 .font(.headline)
                             Spacer()
                             Button("История") {
-                                coordinator.isBookmarksHistoryPresented = true
+                                coordinator.openHistory()
                             }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(SinkTheme.teal)
@@ -229,25 +211,67 @@ struct StartPageView: View {
 
             if let track = sink.currentTrack {
                 HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(track.title)
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text(track.artist)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.75))
-                            .lineLimit(1)
-                    }
-                    Spacer()
                     Button {
-                        sink.togglePlay()
+                        coordinator.openSinkExtension(tab: .player)
                     } label: {
-                        Image(systemName: sink.player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.body.weight(.bold))
-                            .foregroundStyle(SinkTheme.ink)
-                            .frame(width: 40, height: 40)
-                            .background(SinkTheme.tealSoft, in: Circle())
+                        HStack(spacing: 10) {
+                            Group {
+                                if let artURL = track.effectiveArtworkURL {
+                                    AsyncImage(url: artURL) { phase in
+                                        if let img = phase.image {
+                                            img.resizable().scaledToFill()
+                                        } else {
+                                            SinkTheme.inkSoft
+                                        }
+                                    }
+                                } else {
+                                    ZStack {
+                                        SinkTheme.inkSoft
+                                        SinkWaveGlyph(size: 20, color: SinkTheme.tealSoft)
+                                    }
+                                }
+                            }
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.title)
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                Text(track.artist)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.75))
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    HStack(spacing: 6) {
+                        Button {
+                            sink.togglePlay()
+                        } label: {
+                            Image(systemName: sink.player.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.body.weight(.bold))
+                                .foregroundStyle(SinkTheme.ink)
+                                .frame(width: 38, height: 38)
+                                .background(SinkTheme.tealSoft, in: Circle())
+                        }
+                        .accessibilityLabel(sink.player.isPlaying ? "Пауза" : "Играть")
+
+                        Button {
+                            sink.nextTrack()
+                        } label: {
+                            Image(systemName: "forward.end.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(width: 34, height: 38)
+                                .background(.white.opacity(0.14), in: Circle())
+                        }
+                        .accessibilityLabel("Следующий трек")
                     }
                 }
             } else {

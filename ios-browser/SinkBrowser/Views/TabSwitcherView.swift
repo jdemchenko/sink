@@ -7,6 +7,7 @@ struct TabSwitcherView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var searchText = ""
+    @State private var showCloseAllConfirm = false
 
     private var filteredTabs: [BrowserTab] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -37,25 +38,45 @@ struct TabSwitcherView: View {
                 .padding(.vertical, 10)
 
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 14) {
-                        ForEach(filteredTabs) { tab in
-                            TabCardView(
-                                tab: tab,
-                                isSelected: tab.id == tabManager.selectedTabID,
-                                onSelect: {
-                                    tabManager.selectTab(tab)
-                                    dismiss()
-                                },
-                                onClose: {
-                                    withAnimation(.easeOut(duration: 0.2)) {
-                                        tabManager.closeTab(tab)
-                                    }
-                                }
-                            )
+                    if filteredTabs.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.title2)
+                                .foregroundStyle(.secondary)
+                            Text("Вкладки не найдены")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
                         }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 56)
+                    } else {
+                        LazyVGrid(columns: columns, spacing: 14) {
+                            ForEach(filteredTabs) { tab in
+                                TabCardView(
+                                    tab: tab,
+                                    isSelected: tab.id == tabManager.selectedTabID,
+                                    onSelect: {
+                                        tabManager.selectTab(tab)
+                                        dismiss()
+                                    },
+                                    onCopyURL: {
+                                        if let url = tab.url {
+                                            UIPasteboard.general.string = url.absoluteString
+                                            coordinator.showToast("Ссылка скопирована")
+                                        }
+                                    },
+                                    onClose: {
+                                        withAnimation(.easeOut(duration: 0.2)) {
+                                            tabManager.closeTab(tab)
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        .padding(14)
                     }
-                    .padding(14)
                 }
+                .scrollDismissesKeyboard(.interactively)
 
                 // Bottom action bar
                 Divider()
@@ -69,12 +90,7 @@ struct TabSwitcherView: View {
                                 .font(.subheadline)
                         }
                     } else {
-                        Button(role: .destructive) {
-                            tabManager.closeAllVisibleTabs()
-                        } label: {
-                            Text("Закрыть все")
-                                .font(.subheadline)
-                        }
+                        Color.clear.frame(width: 72, height: 1)
                     }
 
                     Spacer()
@@ -86,7 +102,7 @@ struct TabSwitcherView: View {
                         Image(systemName: "plus")
                             .font(.title3.weight(.bold))
                             .foregroundStyle(.white)
-                            .frame(width: 44, height: 36)
+                            .frame(width: 48, height: 36)
                             .background(
                                 tabManager.isPrivateMode ? AnyShapeStyle(SinkTheme.privatePurple) : AnyShapeStyle(SinkTheme.tealGradient),
                                 in: Capsule()
@@ -100,6 +116,7 @@ struct TabSwitcherView: View {
                         dismiss()
                     }
                     .font(.subheadline.weight(.semibold))
+                    .frame(minWidth: 72, alignment: .trailing)
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
@@ -109,6 +126,32 @@ struct TabSwitcherView: View {
             .navigationTitle(tabManager.isPrivateMode ? "Приватные вкладки" : "Вкладки")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "Поиск среди открытых вкладок")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(role: .destructive) {
+                        if tabManager.visibleTabs.count > 1 {
+                            showCloseAllConfirm = true
+                        } else {
+                            tabManager.closeAllVisibleTabs()
+                        }
+                    } label: {
+                        Text("Закрыть все")
+                            .font(.subheadline)
+                    }
+                }
+            }
+            .confirmationDialog(
+                tabManager.isPrivateMode
+                    ? "Закрыть все приватные вкладки (\(tabManager.visibleTabs.count))?"
+                    : "Закрыть все вкладки (\(tabManager.visibleTabs.count))?",
+                isPresented: $showCloseAllConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Закрыть все (\(tabManager.visibleTabs.count))", role: .destructive) {
+                    tabManager.closeAllVisibleTabs()
+                }
+                Button("Отмена", role: .cancel) {}
+            }
         }
     }
 }
@@ -117,6 +160,7 @@ private struct TabCardView: View {
     @ObservedObject var tab: BrowserTab
     let isSelected: Bool
     let onSelect: () -> Void
+    let onCopyURL: () -> Void
     let onClose: () -> Void
 
     var body: some View {
@@ -146,10 +190,14 @@ private struct TabCardView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
                         .background(Color.primary.opacity(0.08), in: Circle())
+                        .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityLabel("Закрыть вкладку \(tab.title)")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
             .background(Color(uiColor: .secondarySystemGroupedBackground))
 
             Divider()
@@ -202,5 +250,18 @@ private struct TabCardView: View {
         .shadow(color: .black.opacity(0.08), radius: 6, y: 3)
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
+        .contextMenu {
+            Button(action: onSelect) {
+                Label("Открыть вкладку", systemImage: "arrow.up.forward.app")
+            }
+            if tab.url != nil {
+                Button(action: onCopyURL) {
+                    Label("Скопировать ссылку", systemImage: "doc.on.doc")
+                }
+            }
+            Button(role: .destructive, action: onClose) {
+                Label("Закрыть вкладку", systemImage: "xmark")
+            }
+        }
     }
 }

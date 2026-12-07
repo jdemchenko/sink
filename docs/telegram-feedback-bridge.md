@@ -10,7 +10,7 @@ Russian design + Ivan setup steps: see the Project doc `telegram-feedback-bridge
 - `POST /api/telegram/feedback` — Telegram webhook
 - `GET /api/telegram/feedback/health` — configured? (no secrets leaked)
 
-Header when `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` is set:  
+Header when a webhook secret is set:  
 `X-Telegram-Bot-Api-Secret-Token: <secret>`
 
 ## Env (names only — bind via Cursor Secrets / host UI)
@@ -21,7 +21,8 @@ Header when `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` is set:
 | `TELEGRAM_FEEDBACK_CHAT_ID` | whitelist group |
 | `TELEGRAM_FEEDBACK_ALLOWED_USER_IDS` | `#правка` / `/status` — comma ids, or `*` = any non-bot member of the allowed chat/topic |
 | `TELEGRAM_FEEDBACK_ADMIN_USER_IDS` | `/go` `/revert` only (required when allowed is `*`) |
-| `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` | **required** webhook auth (`X-Telegram-Bot-Api-Secret-Token`); missing → POST 503 |
+| `TELEGRAM_FEEDBACK_WEBHOOK_SECRET_V2` | **preferred** webhook auth (`X-Telegram-Bot-Api-Secret-Token`); missing → fall back to `TELEGRAM_FEEDBACK_WEBHOOK_SECRET`; both missing → POST 503 |
+| `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` | fallback webhook auth if V2 unset |
 | `FEEDBACK_GITHUB_TOKEN` | create/list issues |
 | `FEEDBACK_CURSOR_AUTOMATION_URL` | `/go` primary |
 | `FEEDBACK_CURSOR_AUTOMATION_AUTH` | Automation `Authorization` |

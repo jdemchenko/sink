@@ -18,7 +18,6 @@ Header when a webhook secret is set:
 | Name | Required for |
 |---|---|
 | `TELEGRAM_FEEDBACK_BOT_TOKEN` | queue + replies |
-| `TELEGRAM_FEEDBACK_CHAT_ID` | whitelist group |
 | `TELEGRAM_FEEDBACK_ALLOWED_USER_IDS` | `#правка` / `/status` — comma ids, or `*` = any non-bot member of the allowed chat/topic |
 | `TELEGRAM_FEEDBACK_ADMIN_USER_IDS` | `/go` `/revert` only (required when allowed is `*`) |
 | `TELEGRAM_FEEDBACK_WEBHOOK_SECRET_V2` | **preferred** webhook auth (`X-Telegram-Bot-Api-Secret-Token`); missing → fall back to `TELEGRAM_FEEDBACK_WEBHOOK_SECRET`; both missing → POST 503 |
@@ -28,7 +27,7 @@ Header when a webhook secret is set:
 | `FEEDBACK_CURSOR_AUTOMATION_AUTH` | Automation `Authorization` |
 | `FEEDBACK_CLOUD_AGENT_API_KEY` | `/go` fallback (not `CURSOR_*`) |
 
-Optional (non-secret unless noted): `FEEDBACK_GITHUB_REPO`, `FEEDBACK_PREFIX` (default `#правка`), `FEEDBACK_QUEUE_LABEL`, `TELEGRAM_FEEDBACK_THREAD_ID` (forum topic filter, e.g. `2` for «Sink Browser»; unset = all topics).
+Chat/thread are **not** secrets: defaults `-1005674518406` / topic `2`. Optional overrides: `TELEGRAM_FEEDBACK_CHAT_ID_V2`, `TELEGRAM_FEEDBACK_THREAD_ID_V2` (legacy `TELEGRAM_FEEDBACK_CHAT_ID` / `TELEGRAM_FEEDBACK_THREAD_ID` are ignored). Other optional: `FEEDBACK_GITHUB_REPO`, `FEEDBACK_PREFIX` (default `#правка`), `FEEDBACK_QUEUE_LABEL`.
 
 Forum groups: every bot reply includes the incoming `message_thread_id` so acks stay in the topic, not General. Queue issues store `telegram_message_thread_id` for the agent.
 

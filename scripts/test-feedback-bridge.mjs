@@ -102,16 +102,19 @@ console.log('queue-helpers:ok')
   const out = runTs(`
 ;(async () => {
 process.env.TELEGRAM_FEEDBACK_BOT_TOKEN = 'tok'
-process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-1005674518406'
+// Stale env must be ignored in favor of hardcoded defaults.
+process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-999'
+process.env.TELEGRAM_FEEDBACK_THREAD_ID = '99'
 process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '7'
 process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
-process.env.TELEGRAM_FEEDBACK_THREAD_ID = '2'
+delete process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2
+delete process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2
 process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
 process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
 process.env.FEEDBACK_CURSOR_AUTOMATION_URL = 'https://example.test/hook'
 process.env.FEEDBACK_CURSOR_AUTOMATION_AUTH = 'Bearer test-key'
 
-const { getFeedbackConfig } = await import('./server/feedback/config.ts')
+const { getFeedbackConfig, DEFAULT_FEEDBACK_CHAT_ID, DEFAULT_FEEDBACK_THREAD_ID } = await import('./server/feedback/config.ts')
 const { handleTelegramFeedbackUpdate, verifyWebhookSecret } = await import('./server/feedback/handler.ts')
 
 if (!verifyWebhookSecret('abc', 'abc')) process.exit(10)
@@ -152,7 +155,8 @@ const fetchImpl = async (url, init = {}) => {
 
 const cfg = getFeedbackConfig()
 if (!cfg.enabled) process.exit(20)
-if (cfg.threadId !== '2') process.exit(20)
+if (cfg.chatId !== DEFAULT_FEEDBACK_CHAT_ID) process.exit(20)
+if (cfg.threadId !== DEFAULT_FEEDBACK_THREAD_ID) process.exit(20)
 
 const queued = await handleTelegramFeedbackUpdate(cfg, {
   message: {
@@ -234,11 +238,8 @@ const wrongChat = await handleTelegramFeedbackUpdate(cfg, {
 }, fetchImpl)
 if (!wrongChat.body.ignored) process.exit(29)
 
-// Without thread filter, any topic is accepted and thread id is still echoed.
-delete process.env.TELEGRAM_FEEDBACK_THREAD_ID
-const openCfg = getFeedbackConfig()
-if (openCfg.threadId !== null) process.exit(30)
-const otherTopic = await handleTelegramFeedbackUpdate(openCfg, {
+// Default thread filter rejects other topics; V2 can override thread.
+const wrongTopicDefault = await handleTelegramFeedbackUpdate(cfg, {
   message: {
     message_id: 20,
     message_thread_id: 7,
@@ -247,11 +248,26 @@ const otherTopic = await handleTelegramFeedbackUpdate(openCfg, {
     from: { id: 7 },
   },
 }, fetchImpl)
-if (!otherTopic.body.queued) process.exit(31)
+if (!wrongTopicDefault.body.ignored || wrongTopicDefault.body.reason !== 'thread') process.exit(30)
+
+process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2 = '7'
+process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2 = '-1005674518406'
+const v2Cfg = getFeedbackConfig()
+if (v2Cfg.threadId !== '7') process.exit(31)
+const otherTopic = await handleTelegramFeedbackUpdate(v2Cfg, {
+  message: {
+    message_id: 21,
+    message_thread_id: 7,
+    text: '#правка другой',
+    chat: { id: -1005674518406 },
+    from: { id: 7 },
+  },
+}, fetchImpl)
+if (!otherTopic.body.queued) process.exit(32)
 const otherAck = [...calls].reverse().find((c) => String(c.body || '').includes('принято (#99)') && String(c.body).includes('"message_thread_id":7'))
 if (!otherAck) {
-  console.error('expected thread echo for open filter', calls.filter((c) => String(c.url).includes('sendMessage')).slice(-3))
-  process.exit(32)
+  console.error('expected thread echo for V2 override', calls.filter((c) => String(c.url).includes('sendMessage')).slice(-3))
+  process.exit(33)
 }
 
 console.log('handler:ok')
@@ -265,10 +281,10 @@ console.log('handler:ok')
   const out = runTs(`
 ;(async () => {
 process.env.TELEGRAM_FEEDBACK_BOT_TOKEN = 'tok'
-process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-1005674518406'
 process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '*'
 process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
-process.env.TELEGRAM_FEEDBACK_THREAD_ID = '2'
+delete process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2
+delete process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2
 process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
 process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
 process.env.FEEDBACK_CURSOR_AUTOMATION_URL = 'https://example.test/hook'
@@ -355,7 +371,8 @@ console.log('allow-star:ok')
 ;(async () => {
 delete process.env.TELEGRAM_FEEDBACK_BOT_TOKEN
 delete process.env.FEEDBACK_GITHUB_TOKEN
-delete process.env.TELEGRAM_FEEDBACK_THREAD_ID
+delete process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2
+delete process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2
 const { createApp } = await import('./server/app.ts')
 const app = createApp()
 const server = app.listen(0)
@@ -368,7 +385,8 @@ if (!json.ok || json.enabled !== false) {
   console.error(json)
   process.exit(1)
 }
-if (json.threadFilter != null) process.exit(2)
+if (json.threadFilter !== '2') process.exit(2)
+if (json.chatHint?.suffix !== '8406' || !json.chatHint?.looksLikeGroup) process.exit(3)
 console.log('health:ok')
 })().catch((err) => { console.error(err); process.exit(1) })
 `)
@@ -380,11 +398,13 @@ console.log('health:ok')
   const out = runTs(`
 ;(async () => {
 process.env.TELEGRAM_FEEDBACK_BOT_TOKEN = 'tok'
-process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-100'
 process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '*'
 process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
 process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
 delete process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET
+delete process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET_V2
+delete process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2
+delete process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2
 
 const { getFeedbackConfig } = await import('./server/feedback/config.ts')
 const { createApp } = await import('./server/app.ts')

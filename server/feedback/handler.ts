@@ -3,6 +3,7 @@ import type { FeedbackConfig } from './config.ts'
 import { launchConfigured } from './config.ts'
 import {
   acquireLock,
+  closeIssue,
   closeIssueNumbers,
   enqueueFeedback,
   listOpenQueue,
@@ -265,6 +266,7 @@ export async function handleTelegramFeedbackUpdate(
   }
 
   if (intent.kind === 'go') {
+    let heldLock: number | null = null
     try {
       const queue = await listOpenQueue(cfg, fetchImpl)
       if (queue.length === 0) {
@@ -287,14 +289,19 @@ export async function handleTelegramFeedbackUpdate(
         )
         return { status: 200, body: { ok: false, locked: true } }
       }
+      heldLock = lock.issueNumber
       const launched = await launchFeedbackAgent(cfg, 'go', fetchImpl, {
         queueIssueNumbers: queueNumbers,
         lockIssueNumber: lock.issueNumber,
       })
       if (!launched.ok) {
+        // Never leave a lock after a failed wake (e.g. inbox PR comment 403).
+        await closeIssue(cfg, lock.issueNumber, fetchImpl).catch(() => null)
+        heldLock = null
         await reply(cfg, chatId, `ошибка запуска: ${launched.error}`, threadOpts, fetchImpl)
         return { status: 200, body: { ok: false, error: launched.error } }
       }
+      heldLock = null
       const ack =
         launched.via === 'inbox'
           ? `передано в чат проекта (${queue.length} в очереди)`
@@ -312,6 +319,9 @@ export async function handleTelegramFeedbackUpdate(
         },
       }
     } catch (err) {
+      if (heldLock != null) {
+        await closeIssue(cfg, heldLock, fetchImpl).catch(() => null)
+      }
       const error = err instanceof Error ? err.message : 'go error'
       await reply(cfg, chatId, `ошибка /go: ${error}`, threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error } }
@@ -319,6 +329,7 @@ export async function handleTelegramFeedbackUpdate(
   }
 
   // revert
+  let heldLock: number | null = null
   try {
     const lock = await acquireLock(cfg, `mode: revert\nby: ${userId}`, fetchImpl)
     if (!lock.ok) {
@@ -331,8 +342,11 @@ export async function handleTelegramFeedbackUpdate(
       )
       return { status: 200, body: { ok: false, locked: true } }
     }
+    heldLock = lock.issueNumber
     const last = await readLastMerge(cfg, fetchImpl)
     if (!last?.mergeSha && !last?.prNumber) {
+      await closeIssue(cfg, lock.issueNumber, fetchImpl).catch(() => null)
+      heldLock = null
       await reply(cfg, chatId, 'Нет записи о последнем auto-merge.', threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error: 'no last merge' } }
     }
@@ -340,9 +354,12 @@ export async function handleTelegramFeedbackUpdate(
       lockIssueNumber: lock.issueNumber,
     })
     if (!launched.ok) {
+      await closeIssue(cfg, lock.issueNumber, fetchImpl).catch(() => null)
+      heldLock = null
       await reply(cfg, chatId, `ошибка запуска: ${launched.error}`, threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error: launched.error } }
     }
+    heldLock = null
     const ack =
       launched.via === 'inbox'
         ? `передано в чат проекта (откат)${last.prUrl ? `\n${last.prUrl}` : ''}`
@@ -360,6 +377,9 @@ export async function handleTelegramFeedbackUpdate(
       },
     }
   } catch (err) {
+    if (heldLock != null) {
+      await closeIssue(cfg, heldLock, fetchImpl).catch(() => null)
+    }
     const error = err instanceof Error ? err.message : 'revert error'
     await reply(cfg, chatId, `ошибка /revert: ${error}`, threadOpts, fetchImpl)
     return { status: 200, body: { ok: false, error } }

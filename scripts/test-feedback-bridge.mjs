@@ -816,13 +816,50 @@ const badBody = await fetch('http://127.0.0.1:' + port + '/api/telegram/feedback
   method: 'POST',
   headers: {
     'Content-Type': 'application/json',
-    'X-Feedback-Report-Secret': 'whsec',
+    Authorization: 'Bearer whsec',
   },
   body: JSON.stringify({}),
 })
 if (badBody.status !== 400) {
   console.error('expected 400', badBody.status, await badBody.text())
   process.exit(81)
+}
+
+const { resolveTrustedReportComment, parseCommentId } = await import('./server/feedback/reportAuth.ts')
+if (parseCommentId('99') !== 99 || parseCommentId(12.7) !== 12) process.exit(82)
+
+const trustedFetch = async (url) => {
+  const u = String(url)
+  if (u.includes('/issues/comments/555')) {
+    return new Response(JSON.stringify({
+      id: 555,
+      body: '/report починили pause',
+      author_association: 'OWNER',
+      user: { login: 'ivan' },
+      issue_url: 'https://api.github.com/repos/jdemchenko/sink/issues/32',
+      html_url: 'https://github.com/jdemchenko/sink/pull/32#issuecomment-555',
+    }), { status: 200 })
+  }
+  if (u.includes('/issues/comments/556')) {
+    return new Response(JSON.stringify({
+      id: 556,
+      body: '/report nope',
+      author_association: 'NONE',
+      user: { login: 'random' },
+      issue_url: 'https://api.github.com/repos/jdemchenko/sink/issues/32',
+    }), { status: 200 })
+  }
+  return new Response('missing', { status: 404 })
+}
+const okComment = await resolveTrustedReportComment(cfg, 555, trustedFetch)
+if (!okComment.ok || okComment.text !== 'починили pause') {
+  console.error('trusted comment', okComment)
+  process.exit(83)
+}
+const badAssoc = await resolveTrustedReportComment(cfg, 556, trustedFetch)
+if (badAssoc.ok || badAssoc.status !== 403) {
+  console.error('expected 403 assoc', badAssoc)
+  process.exit(84)
 }
 
 await new Promise((r) => server.close(r))

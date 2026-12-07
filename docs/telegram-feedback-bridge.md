@@ -42,7 +42,7 @@ Header when a webhook secret is set:
 | `TELEGRAM_FEEDBACK_ADMIN_USER_IDS` | `/go` `/revert` only (required when allowed is `*`) |
 | `TELEGRAM_FEEDBACK_WEBHOOK_SECRET_V2` | **preferred** webhook auth (`X-Telegram-Bot-Api-Secret-Token`); missing → fall back to `TELEGRAM_FEEDBACK_WEBHOOK_SECRET`; both missing → POST 503 |
 | `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` | fallback webhook auth if V2 unset |
-| `FEEDBACK_GITHUB_TOKEN` | fine-grained PAT: **Issues** + **Pull requests** Read and write (queue/lock issues + wake comment on inbox PR) |
+| `FEEDBACK_GITHUB_TOKEN` | fine-grained PAT: **Issues** + **Pull requests** Read and write (queue/lock issues + wake/report comment checks) |
 | `FEEDBACK_LAUNCH_TARGET` | `inbox` (default) or `automation` |
 | `FEEDBACK_INBOX_PR` | draft wake PR number (default `32`) |
 | `FEEDBACK_CURSOR_AUTOMATION_URL` | `/go` when `FEEDBACK_LAUNCH_TARGET=automation` |

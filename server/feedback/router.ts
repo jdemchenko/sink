@@ -7,6 +7,7 @@ import {
 } from './handler.ts'
 import { idHint } from './parse.ts'
 import { parseReportCommand, publishFeedbackReport } from './report.ts'
+import { parseCommentId, resolveTrustedReportComment } from './reportAuth.ts'
 import { allowRequest, clientKey } from '../rateLimit.ts'
 
 function feedbackRateKey(req: Request, update: TelegramUpdate): string {
@@ -73,29 +74,18 @@ export function mountFeedbackRoutes(app: Express): void {
   })
 
   /**
-   * Coordinator/Action → sticky edit report in forum topic 2.
-   * Auth: same webhook secret (header X-Telegram-Bot-Api-Secret-Token
-   * or X-Feedback-Report-Secret, or Authorization: Bearer …).
-   * Body: { "text": "…" } or { "comment": "/report …" }.
+   * Sticky edit report → Telegram forum topic 2.
+   *
+   * Auth modes (no new secrets):
+   * 1) Privileged: Authorization: Bearer <TELEGRAM_FEEDBACK_WEBHOOK_SECRET[_V2]>
+   *    (or X-Feedback-Report-Secret / X-Telegram-Bot-Api-Secret-Token)
+   *    + JSON { "text": "…" } or { "comment": "/report …" }
+   * 2) GitHub: JSON { "commentId": 123 } — bridge loads the comment with
+   *    FEEDBACK_GITHUB_TOKEN and requires OWNER/MEMBER/COLLABORATOR on the
+   *    inbox PR plus a /report body.
    */
   app.post('/api/telegram/feedback/report', async (req: Request, res: Response) => {
     const cfg = getFeedbackConfig()
-    if (!cfg.webhookSecret) {
-      res.status(503).json({
-        ok: false,
-        error: 'Telegram feedback webhook secret is not configured',
-      })
-      return
-    }
-
-    const secretHeader =
-      req.header('x-feedback-report-secret') ||
-      req.header('x-telegram-bot-api-secret-token') ||
-      bearerToken(req.header('authorization'))
-    if (!verifyWebhookSecret(secretHeader, cfg.webhookSecret)) {
-      res.status(401).json({ ok: false, error: 'unauthorized' })
-      return
-    }
 
     if (!allowRequest(`tg-feedback-report:${clientKey(req)}`, 30, 60_000)) {
       res.status(429).json({ ok: false, error: 'rate limited' })
@@ -114,23 +104,56 @@ export function mountFeedbackRoutes(app: Express): void {
       text?: string
       comment?: string
       body?: string
+      commentId?: number | string
     }
-    const fromComment =
-      typeof payload.comment === 'string'
-        ? parseReportCommand(payload.comment)
-        : typeof payload.body === 'string'
-          ? parseReportCommand(payload.body)
-          : null
-    const text =
-      (typeof payload.text === 'string' && payload.text.trim()) ||
-      fromComment ||
-      null
-    if (!text) {
-      res.status(400).json({
-        ok: false,
-        error: 'Provide JSON { text } or { comment: "/report …" }',
-      })
-      return
+    const commentId = parseCommentId(payload.commentId)
+
+    let text: string | null = null
+    let via: 'secret' | 'commentId' = 'secret'
+
+    if (commentId != null) {
+      const trusted = await resolveTrustedReportComment(cfg, commentId)
+      if (!trusted.ok) {
+        res.status(trusted.status).json({ ok: false, error: trusted.error })
+        return
+      }
+      text = trusted.text
+      via = 'commentId'
+    } else {
+      if (!cfg.webhookSecret) {
+        res.status(503).json({
+          ok: false,
+          error: 'Telegram feedback webhook secret is not configured',
+        })
+        return
+      }
+      const secretHeader =
+        req.header('x-feedback-report-secret') ||
+        req.header('x-telegram-bot-api-secret-token') ||
+        bearerToken(req.header('authorization'))
+      if (!verifyWebhookSecret(secretHeader, cfg.webhookSecret)) {
+        res.status(401).json({ ok: false, error: 'unauthorized' })
+        return
+      }
+
+      const fromComment =
+        typeof payload.comment === 'string'
+          ? parseReportCommand(payload.comment)
+          : typeof payload.body === 'string'
+            ? parseReportCommand(payload.body)
+            : null
+      text =
+        (typeof payload.text === 'string' && payload.text.trim()) ||
+        fromComment ||
+        null
+      if (!text) {
+        res.status(400).json({
+          ok: false,
+          error:
+            'Provide JSON { text } with Bearer webhook secret, or { commentId } of a trusted /report comment',
+        })
+        return
+      }
     }
 
     const result = await publishFeedbackReport(cfg, text)
@@ -138,7 +161,7 @@ export function mountFeedbackRoutes(app: Express): void {
       res.status(502).json(result)
       return
     }
-    res.status(200).json(result)
+    res.status(200).json({ ...result, via })
   })
 }
 

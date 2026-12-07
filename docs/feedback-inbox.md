@@ -45,12 +45,21 @@ Manual/script path (secrets already in env):
 npm run report:feedback -- --text "починили seek"
 ```
 
-Bridge path (same webhook secret as Telegram):
+Bridge path (preferred for agents without a bot token):
 
 ```http
-POST /api/telegram/feedback/report
-X-Feedback-Report-Secret: <TELEGRAM_FEEDBACK_WEBHOOK_SECRET>
+POST https://sink.apps.grok.bot/api/telegram/feedback/report
+Authorization: Bearer <TELEGRAM_FEEDBACK_WEBHOOK_SECRET_V2>
 Content-Type: application/json
 
 {"text":"починили seek"}
+```
+
+Or pass a trusted inbox PR comment id (OWNER/MEMBER/COLLABORATOR `/report` only; uses `FEEDBACK_GITHUB_TOKEN`, no webhook secret):
+
+```http
+POST https://sink.apps.grok.bot/api/telegram/feedback/report
+Content-Type: application/json
+
+{"commentId": 1234567890}
 ```

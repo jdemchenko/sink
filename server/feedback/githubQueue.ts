@@ -63,7 +63,13 @@ export function buildIssueBody(input: {
   telegramUsername?: string | null
   chatId: number | string
   messageId: number | string
+  /** Forum topic id (message_thread_id); empty if not a forum topic message. */
+  messageThreadId?: number | string | null
 }): string {
+  const thread =
+    input.messageThreadId != null && input.messageThreadId !== ''
+      ? String(input.messageThreadId)
+      : ''
   const lines = [
     '<!-- sink-feedback-queue -->',
     '',
@@ -75,6 +81,7 @@ export function buildIssueBody(input: {
     `telegram_username: ${input.telegramUsername || ''}`,
     `telegram_chat_id: ${input.chatId}`,
     `telegram_message_id: ${input.messageId}`,
+    `telegram_message_thread_id: ${thread}`,
     `queued_at: ${new Date().toISOString()}`,
   ]
   return lines.join('\n')
@@ -94,6 +101,7 @@ export async function enqueueFeedback(
     telegramUsername?: string | null
     chatId: number | string
     messageId: number | string
+    messageThreadId?: number | string | null
   },
   fetchImpl: FetchLike = fetch,
 ): Promise<QueueItem> {

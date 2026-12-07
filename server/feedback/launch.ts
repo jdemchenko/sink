@@ -12,7 +12,7 @@ export type LaunchResult =
 const GO_PROMPT = `You are the Sink Telegram feedback processor for jdemchenko/sink.
 
 Read ALL open GitHub issues with label \`sink-feedback\` EXCEPT titles \`sink-feedback-lock\` and \`sink-feedback-last-merge\`.
-Each issue body has the change request plus telegram_message_id / telegram_chat_id / telegram_user_id.
+Each issue body has the change request plus telegram_message_id / telegram_chat_id / telegram_user_id / telegram_message_thread_id (forum topic).
 
 Tasks:
 1. Deduplicate and group related requests into the smallest sensible set of PRs.
@@ -25,8 +25,8 @@ Tasks:
    merge_sha: <sha>
    merged_at: <ISO>
 6. Close the open issue titled \`sink-feedback-lock\` when finished (success or stop).
-7. Report progress via Telegram Bot API using secret TELEGRAM_FEEDBACK_BOT_TOKEN (never print the token): reply in chat TELEGRAM_FEEDBACK_CHAT_ID to the original telegram_message_id with short RU status: «взято в работу», PR link, «смержено», or errors.
-8. On logic conflict, ambiguity, or failing checks: do NOT merge; reply to the original Telegram messages explaining what Ivan must clarify; leave those queue issues open; close the lock; stop. Next /go continues.
+7. Report progress via Telegram Bot API using secret TELEGRAM_FEEDBACK_BOT_TOKEN (never print the token): sendMessage to chat TELEGRAM_FEEDBACK_CHAT_ID, reply_to_message_id = telegram_message_id, and if telegram_message_thread_id is non-empty also set message_thread_id to that value (forum topic — otherwise the reply lands in General). Short RU: «взято в работу», PR link, «смержено», or errors.
+8. On logic conflict, ambiguity, or failing checks: do NOT merge; reply to the original Telegram messages (same message_thread_id) explaining what Ivan must clarify; leave those queue issues open; close the lock; stop. Next /go continues.
 
 Never ask for secret values in Telegram or commit secrets.`
 
@@ -34,7 +34,7 @@ const REVERT_PROMPT = `You are the Sink Telegram feedback revert agent for jdemc
 
 1. Read the issue titled \`sink-feedback-last-merge\` for pr_number / merge_sha / pr_url.
 2. Revert that auto-merge (prefer \`git revert\` of merge_sha, or GitHub revert of the PR). Open/merge a revert PR only if needed; prefer direct revert+push to main when safe and CI would pass.
-3. Report in Telegram group TELEGRAM_FEEDBACK_CHAT_ID via TELEGRAM_FEEDBACK_BOT_TOKEN: short RU «откат …» with PR/commit link, or the blocker.
+3. Report in Telegram group TELEGRAM_FEEDBACK_CHAT_ID via TELEGRAM_FEEDBACK_BOT_TOKEN: short RU «откат …» with PR/commit link, or the blocker. If TELEGRAM_FEEDBACK_THREAD_ID is set (or a queue issue has telegram_message_thread_id), include message_thread_id so the reply stays in the forum topic.
 4. Close \`sink-feedback-lock\` when done.
 5. Do not process the \`sink-feedback\` queue unless required to finish the revert.
 

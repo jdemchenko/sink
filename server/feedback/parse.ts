@@ -36,3 +36,16 @@ export function isAllowedChat(chatId: number | string, expected: string | null):
   if (!expected) return false
   return String(chatId) === String(expected)
 }
+
+/**
+ * Forum topic filter. If expectedThreadId is unset, all topics (and non-forum
+ * messages) are accepted. If set, only that message_thread_id is processed.
+ */
+export function isAllowedThread(
+  messageThreadId: number | string | undefined | null,
+  expectedThreadId: string | null,
+): boolean {
+  if (!expectedThreadId) return true
+  if (messageThreadId == null || messageThreadId === '') return false
+  return String(messageThreadId) === String(expectedThreadId)
+}

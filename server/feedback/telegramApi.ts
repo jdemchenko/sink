@@ -6,6 +6,8 @@ export async function telegramSendMessage(
     chatId: number | string
     text: string
     replyToMessageId?: number | string
+    /** Forum topic id — required for replies to land in the topic, not General. */
+    messageThreadId?: number | string | null
   },
   fetchImpl: FetchLike = fetch,
 ): Promise<{ ok: boolean; status: number }> {
@@ -16,6 +18,9 @@ export async function telegramSendMessage(
   }
   if (input.replyToMessageId != null) {
     body.reply_to_message_id = Number(input.replyToMessageId)
+  }
+  if (input.messageThreadId != null && input.messageThreadId !== '') {
+    body.message_thread_id = Number(input.messageThreadId)
   }
   const res = await fetchImpl(`https://api.telegram.org/bot${botToken}/sendMessage`, {
     method: 'POST',

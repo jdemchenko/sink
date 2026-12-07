@@ -8,7 +8,12 @@ import {
   readLockState,
 } from './githubQueue.ts'
 import { launchFeedbackAgent } from './launch.ts'
-import { isAllowedChat, isAllowedUser, parseFeedbackMessage } from './parse.ts'
+import {
+  isAllowedChat,
+  isAllowedThread,
+  isAllowedUser,
+  parseFeedbackMessage,
+} from './parse.ts'
 import { telegramSendMessage } from './telegramApi.ts'
 
 type FetchLike = typeof fetch
@@ -17,8 +22,9 @@ export type TelegramUpdate = {
   update_id?: number
   message?: {
     message_id: number
+    message_thread_id?: number
     text?: string
-    chat?: { id: number; type?: string }
+    chat?: { id: number; type?: string; is_forum?: boolean }
     from?: { id: number; username?: string; is_bot?: boolean }
   }
 }
@@ -32,13 +38,21 @@ async function reply(
   cfg: FeedbackConfig,
   chatId: number | string,
   text: string,
-  replyTo?: number | string,
+  opts: {
+    replyTo?: number | string
+    messageThreadId?: number | string | null
+  },
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
   if (!cfg.botToken) return
   await telegramSendMessage(
     cfg.botToken,
-    { chatId, text, replyToMessageId: replyTo },
+    {
+      chatId,
+      text,
+      replyToMessageId: opts.replyTo,
+      messageThreadId: opts.messageThreadId,
+    },
     fetchImpl,
   ).catch(() => {
     /* best-effort ACK; webhook should still 200 to Telegram */
@@ -72,9 +86,16 @@ export async function handleTelegramFeedbackUpdate(
   const chatId = message.chat.id
   const userId = message.from.id
   const messageId = message.message_id
+  const messageThreadId =
+    message.message_thread_id != null ? message.message_thread_id : null
+  const threadOpts = { replyTo: messageId, messageThreadId }
 
   if (!isAllowedChat(chatId, cfg.chatId)) {
     return { status: 200, body: { ok: true, ignored: true, reason: 'chat' } }
+  }
+
+  if (!isAllowedThread(messageThreadId, cfg.threadId)) {
+    return { status: 200, body: { ok: true, ignored: true, reason: 'thread' } }
   }
 
   const intent = parseFeedbackMessage(message.text, cfg.feedbackPrefix)
@@ -83,7 +104,7 @@ export async function handleTelegramFeedbackUpdate(
   }
 
   if (!isAllowedUser(userId, cfg.allowedUserIds)) {
-    await reply(cfg, chatId, 'Нет доступа.', messageId, fetchImpl)
+    await reply(cfg, chatId, 'Нет доступа.', threadOpts, fetchImpl)
     return { status: 200, body: { ok: true, denied: true } }
   }
 
@@ -97,17 +118,18 @@ export async function handleTelegramFeedbackUpdate(
           telegramUsername: message.from.username || null,
           chatId,
           messageId,
+          messageThreadId,
         },
         fetchImpl,
       )
-      await reply(cfg, chatId, `принято (#${item.number})`, messageId, fetchImpl)
+      await reply(cfg, chatId, `принято (#${item.number})`, threadOpts, fetchImpl)
       return {
         status: 200,
         body: { ok: true, queued: true, issue: item.number, url: item.htmlUrl },
       }
     } catch (err) {
       const error = err instanceof Error ? err.message : 'queue error'
-      await reply(cfg, chatId, `ошибка очереди: ${error}`, messageId, fetchImpl)
+      await reply(cfg, chatId, `ошибка очереди: ${error}`, threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error } }
     }
   }
@@ -128,7 +150,7 @@ export async function handleTelegramFeedbackUpdate(
           : 'последний merge: —',
         launchConfigured(cfg) ? 'запуск агента: настроен' : 'запуск агента: не настроен',
       ]
-      await reply(cfg, chatId, lines.join('\n'), messageId, fetchImpl)
+      await reply(cfg, chatId, lines.join('\n'), threadOpts, fetchImpl)
       return {
         status: 200,
         body: {
@@ -140,14 +162,14 @@ export async function handleTelegramFeedbackUpdate(
       }
     } catch (err) {
       const error = err instanceof Error ? err.message : 'status error'
-      await reply(cfg, chatId, `ошибка /status: ${error}`, messageId, fetchImpl)
+      await reply(cfg, chatId, `ошибка /status: ${error}`, threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error } }
     }
   }
 
   // /go and /revert — admin only
   if (!isAllowedUser(userId, cfg.adminUserIds)) {
-    await reply(cfg, chatId, 'Только админ.', messageId, fetchImpl)
+    await reply(cfg, chatId, 'Только админ.', threadOpts, fetchImpl)
     return { status: 200, body: { ok: true, denied: true, reason: 'admin' } }
   }
 
@@ -156,7 +178,7 @@ export async function handleTelegramFeedbackUpdate(
       cfg,
       chatId,
       'Запуск агента не настроен (FEEDBACK_CURSOR_AUTOMATION_URL или FEEDBACK_CLOUD_AGENT_API_KEY).',
-      messageId,
+      threadOpts,
       fetchImpl,
     )
     return { status: 200, body: { ok: false, error: 'launch not configured' } }
@@ -166,7 +188,7 @@ export async function handleTelegramFeedbackUpdate(
     try {
       const queue = await listOpenQueue(cfg, fetchImpl)
       if (queue.length === 0) {
-        await reply(cfg, chatId, 'Очередь пуста.', messageId, fetchImpl)
+        await reply(cfg, chatId, 'Очередь пуста.', threadOpts, fetchImpl)
         return { status: 200, body: { ok: true, empty: true } }
       }
       const lock = await acquireLock(
@@ -175,19 +197,25 @@ export async function handleTelegramFeedbackUpdate(
         fetchImpl,
       )
       if (!lock.ok) {
-        await reply(cfg, chatId, 'Уже в работе. Дождись окончания или сними lock.', messageId, fetchImpl)
+        await reply(
+          cfg,
+          chatId,
+          'Уже в работе. Дождись окончания или сними lock.',
+          threadOpts,
+          fetchImpl,
+        )
         return { status: 200, body: { ok: false, locked: true } }
       }
       const launched = await launchFeedbackAgent(cfg, 'go', fetchImpl)
       if (!launched.ok) {
-        await reply(cfg, chatId, `ошибка запуска: ${launched.error}`, messageId, fetchImpl)
+        await reply(cfg, chatId, `ошибка запуска: ${launched.error}`, threadOpts, fetchImpl)
         return { status: 200, body: { ok: false, error: launched.error } }
       }
       await reply(
         cfg,
         chatId,
         `взято в работу (${queue.length} в очереди, via ${launched.via})`,
-        messageId,
+        threadOpts,
         fetchImpl,
       )
       return {
@@ -196,7 +224,7 @@ export async function handleTelegramFeedbackUpdate(
       }
     } catch (err) {
       const error = err instanceof Error ? err.message : 'go error'
-      await reply(cfg, chatId, `ошибка /go: ${error}`, messageId, fetchImpl)
+      await reply(cfg, chatId, `ошибка /go: ${error}`, threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error } }
     }
   }
@@ -205,30 +233,36 @@ export async function handleTelegramFeedbackUpdate(
   try {
     const lock = await acquireLock(cfg, `mode: revert\nby: ${userId}`, fetchImpl)
     if (!lock.ok) {
-      await reply(cfg, chatId, 'Уже в работе. Дождись окончания или сними lock.', messageId, fetchImpl)
+      await reply(
+        cfg,
+        chatId,
+        'Уже в работе. Дождись окончания или сними lock.',
+        threadOpts,
+        fetchImpl,
+      )
       return { status: 200, body: { ok: false, locked: true } }
     }
     const last = await readLastMerge(cfg, fetchImpl)
     if (!last?.mergeSha && !last?.prNumber) {
-      await reply(cfg, chatId, 'Нет записи о последнем auto-merge.', messageId, fetchImpl)
+      await reply(cfg, chatId, 'Нет записи о последнем auto-merge.', threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error: 'no last merge' } }
     }
     const launched = await launchFeedbackAgent(cfg, 'revert', fetchImpl)
     if (!launched.ok) {
-      await reply(cfg, chatId, `ошибка запуска: ${launched.error}`, messageId, fetchImpl)
+      await reply(cfg, chatId, `ошибка запуска: ${launched.error}`, threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error: launched.error } }
     }
     await reply(
       cfg,
       chatId,
       `откат запущен (via ${launched.via})${last.prUrl ? `\n${last.prUrl}` : ''}`,
-      messageId,
+      threadOpts,
       fetchImpl,
     )
     return { status: 200, body: { ok: true, launched: true, via: launched.via, mode: 'revert' } }
   } catch (err) {
     const error = err instanceof Error ? err.message : 'revert error'
-    await reply(cfg, chatId, `ошибка /revert: ${error}`, messageId, fetchImpl)
+    await reply(cfg, chatId, `ошибка /revert: ${error}`, threadOpts, fetchImpl)
     return { status: 200, body: { ok: false, error } }
   }
 }

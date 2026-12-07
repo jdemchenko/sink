@@ -26,7 +26,7 @@ function runTs(code) {
 // --- parse ---
 {
   const out = runTs(`
-import { parseFeedbackMessage, isAllowedUser, isAllowedChat } from './server/feedback/parse.ts'
+import { parseFeedbackMessage, isAllowedUser, isAllowedChat, isAllowedThread } from './server/feedback/parse.ts'
 const cases = [
   [parseFeedbackMessage('#правка починить seek', '#правка'), { kind: 'enqueue', text: 'починить seek' }],
   [parseFeedbackMessage('#Правка: кнопка', '#правка'), { kind: 'enqueue', text: 'кнопка' }],
@@ -47,6 +47,12 @@ if (!isAllowedUser(42, new Set(['42','7']))) process.exit(2)
 if (isAllowedUser(99, new Set(['42']))) process.exit(3)
 if (!isAllowedChat(-1001, '-1001')) process.exit(4)
 if (isAllowedChat(-1002, '-1001')) process.exit(5)
+if (!isAllowedThread(2, null)) process.exit(6)
+if (!isAllowedThread(undefined, null)) process.exit(7)
+if (!isAllowedThread(2, '2')) process.exit(8)
+if (isAllowedThread(3, '2')) process.exit(9)
+if (isAllowedThread(undefined, '2')) process.exit(10)
+if (isAllowedThread(null, '2')) process.exit(11)
 console.log('parse:ok')
 `)
   assert.match(out, /parse:ok/)
@@ -60,28 +66,39 @@ const body = buildIssueBody({
   text: 'fix player',
   telegramUserId: 1,
   telegramUsername: 'ivan',
-  chatId: -100,
+  chatId: -1005674518406,
   messageId: 55,
+  messageThreadId: 2,
 })
 if (!body.includes('telegram_message_id: 55')) process.exit(1)
-if (!body.includes('fix player')) process.exit(2)
+if (!body.includes('telegram_message_thread_id: 2')) process.exit(2)
+if (!body.includes('fix player')) process.exit(3)
+const noThread = buildIssueBody({
+  text: 'x',
+  telegramUserId: 1,
+  chatId: -100,
+  messageId: 1,
+})
+if (!noThread.includes('telegram_message_thread_id: ')) process.exit(4)
+if (noThread.match(/telegram_message_thread_id: \\S/)) process.exit(5)
 const title = buildIssueTitle('a'.repeat(100))
-if (title.length > 90) process.exit(3)
+if (title.length > 90) process.exit(6)
 const last = parseLastMergeBody('pr_number: 12\\npr_url: https://example/pr/12\\nmerge_sha: abcdef\\nmerged_at: 2026-01-01T00:00:00Z')
-if (last.prNumber !== 12 || last.mergeSha !== 'abcdef') process.exit(4)
+if (last.prNumber !== 12 || last.mergeSha !== 'abcdef') process.exit(7)
 console.log('queue-helpers:ok')
 `)
   assert.match(out, /queue-helpers:ok/)
 }
 
-// --- handler with mock fetch (enqueue + go) ---
+// --- handler with mock fetch (enqueue + go + forum thread) ---
 {
   const out = runTs(`
 ;(async () => {
 process.env.TELEGRAM_FEEDBACK_BOT_TOKEN = 'tok'
-process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-100'
+process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-1005674518406'
 process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '7'
 process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
+process.env.TELEGRAM_FEEDBACK_THREAD_ID = '2'
 process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
 process.env.FEEDBACK_CURSOR_AUTOMATION_URL = 'https://example.test/hook'
 process.env.FEEDBACK_CURSOR_AUTOMATION_AUTH = 'Bearer test-key'
@@ -105,6 +122,9 @@ const fetchImpl = async (url, init = {}) => {
     if (parsed.title === 'sink-feedback-lock') {
       return new Response(JSON.stringify({ number: 2, title: parsed.title, body: parsed.body, html_url: 'https://gh/2', state: 'open' }), { status: 201 })
     }
+    if (!/telegram_message_thread_id: \\d+/.test(String(parsed.body || ''))) {
+      return new Response('missing thread in issue body', { status: 500 })
+    }
     return new Response(JSON.stringify({ number: 99, title: parsed.title, body: parsed.body, html_url: 'https://gh/99', state: 'open' }), { status: 201 })
   }
   if (u.includes('/repos/') && u.includes('/issues') && (init.method || 'GET') === 'GET') {
@@ -122,12 +142,14 @@ const fetchImpl = async (url, init = {}) => {
 
 const cfg = getFeedbackConfig()
 if (!cfg.enabled) process.exit(20)
+if (cfg.threadId !== '2') process.exit(20)
 
 const queued = await handleTelegramFeedbackUpdate(cfg, {
   message: {
     message_id: 10,
-    text: '#правка кнопка shuffle',
-    chat: { id: -100 },
+    message_thread_id: 2,
+    text: '#правка тест',
+    chat: { id: -1005674518406, is_forum: true },
     from: { id: 7, username: 'ivan' },
   },
 }, fetchImpl)
@@ -135,39 +157,92 @@ if (!queued.body.queued || queued.body.issue !== 99) {
   console.error(queued)
   process.exit(21)
 }
+const ack = calls.find((c) => c.url.includes('sendMessage') && String(c.body).includes('принято'))
+if (!ack) process.exit(22)
+const ackBody = JSON.parse(ack.body)
+if (ackBody.message_thread_id !== 2 || ackBody.reply_to_message_id !== 10) {
+  console.error('ack missing thread', ackBody)
+  process.exit(23)
+}
+
+const wrongTopic = await handleTelegramFeedbackUpdate(cfg, {
+  message: {
+    message_id: 14,
+    message_thread_id: 99,
+    text: '#правка другой топик',
+    chat: { id: -1005674518406, is_forum: true },
+    from: { id: 7 },
+  },
+}, fetchImpl)
+if (!wrongTopic.body.ignored || wrongTopic.body.reason !== 'thread') process.exit(24)
+
+const noTopic = await handleTelegramFeedbackUpdate(cfg, {
+  message: {
+    message_id: 15,
+    text: '#правка без топика',
+    chat: { id: -1005674518406, is_forum: true },
+    from: { id: 7 },
+  },
+}, fetchImpl)
+if (!noTopic.body.ignored || noTopic.body.reason !== 'thread') process.exit(25)
 
 const denied = await handleTelegramFeedbackUpdate(cfg, {
   message: {
     message_id: 11,
+    message_thread_id: 2,
     text: '#правка хак',
-    chat: { id: -100 },
+    chat: { id: -1005674518406 },
     from: { id: 999 },
   },
 }, fetchImpl)
-if (!denied.body.denied) process.exit(22)
+if (!denied.body.denied) process.exit(26)
 
 const go = await handleTelegramFeedbackUpdate(cfg, {
   message: {
     message_id: 12,
+    message_thread_id: 2,
     text: '/go',
-    chat: { id: -100 },
+    chat: { id: -1005674518406 },
     from: { id: 7 },
   },
 }, fetchImpl)
 if (!go.body.launched || go.body.via !== 'automation') {
   console.error(go, calls.slice(-5))
-  process.exit(23)
+  process.exit(27)
 }
+const goAck = [...calls].reverse().find((c) => c.url.includes('sendMessage') && String(c.body).includes('взято в работу'))
+if (!goAck || JSON.parse(goAck.body).message_thread_id !== 2) process.exit(28)
 
 const wrongChat = await handleTelegramFeedbackUpdate(cfg, {
   message: {
     message_id: 13,
+    message_thread_id: 2,
     text: '/go',
     chat: { id: -999 },
     from: { id: 7 },
   },
 }, fetchImpl)
-if (!wrongChat.body.ignored) process.exit(24)
+if (!wrongChat.body.ignored) process.exit(29)
+
+// Without thread filter, any topic is accepted and thread id is still echoed.
+delete process.env.TELEGRAM_FEEDBACK_THREAD_ID
+const openCfg = getFeedbackConfig()
+if (openCfg.threadId !== null) process.exit(30)
+const otherTopic = await handleTelegramFeedbackUpdate(openCfg, {
+  message: {
+    message_id: 20,
+    message_thread_id: 7,
+    text: '#правка другой',
+    chat: { id: -1005674518406 },
+    from: { id: 7 },
+  },
+}, fetchImpl)
+if (!otherTopic.body.queued) process.exit(31)
+const otherAck = [...calls].reverse().find((c) => String(c.body || '').includes('принято (#99)') && String(c.body).includes('"message_thread_id":7'))
+if (!otherAck) {
+  console.error('expected thread echo for open filter', calls.filter((c) => String(c.url).includes('sendMessage')).slice(-3))
+  process.exit(32)
+}
 
 console.log('handler:ok')
 })().catch((err) => { console.error(err); process.exit(1) })
@@ -181,6 +256,7 @@ console.log('handler:ok')
 ;(async () => {
 delete process.env.TELEGRAM_FEEDBACK_BOT_TOKEN
 delete process.env.FEEDBACK_GITHUB_TOKEN
+delete process.env.TELEGRAM_FEEDBACK_THREAD_ID
 const { createApp } = await import('./server/app.ts')
 const app = createApp()
 const server = app.listen(0)
@@ -193,6 +269,7 @@ if (!json.ok || json.enabled !== false) {
   console.error(json)
   process.exit(1)
 }
+if (json.threadFilter != null) process.exit(2)
 console.log('health:ok')
 })().catch((err) => { console.error(err); process.exit(1) })
 `)

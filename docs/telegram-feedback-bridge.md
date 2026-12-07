@@ -27,7 +27,9 @@ Header when `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` is set:
 | `FEEDBACK_CURSOR_AUTOMATION_AUTH` | Automation `Authorization` |
 | `FEEDBACK_CLOUD_AGENT_API_KEY` | `/go` fallback (not `CURSOR_*`) |
 
-Optional: `FEEDBACK_GITHUB_REPO`, `FEEDBACK_PREFIX` (default `#правка`), `FEEDBACK_QUEUE_LABEL`.
+Optional (non-secret unless noted): `FEEDBACK_GITHUB_REPO`, `FEEDBACK_PREFIX` (default `#правка`), `FEEDBACK_QUEUE_LABEL`, `TELEGRAM_FEEDBACK_THREAD_ID` (forum topic filter, e.g. `2` for «Sink Browser»; unset = all topics).
+
+Forum groups: every bot reply includes the incoming `message_thread_id` so acks stay in the topic, not General. Queue issues store `telegram_message_thread_id` for the agent.
 
 Login keeps using `TELEGRAM_BOT_TOKEN` / `TELEGRAM_BOT_USERNAME` — separate bot recommended for feedback.
 

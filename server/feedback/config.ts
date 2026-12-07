@@ -16,6 +16,8 @@ export type FeedbackConfig = {
   cloudAgentApiKey: string | null
   cloudAgentRepoUrl: string
   cloudAgentRef: string
+  /** Optional forum topic filter (non-secret). Null = accept all topics. */
+  threadId: string | null
 }
 
 function readEnv(name: string): string | null {
@@ -69,6 +71,7 @@ export function getFeedbackConfig(): FeedbackConfig {
     cloudAgentRepoUrl:
       readEnv('FEEDBACK_CLOUD_AGENT_REPO_URL') || 'https://github.com/jdemchenko/sink',
     cloudAgentRef: readEnv('FEEDBACK_CLOUD_AGENT_REF') || 'main',
+    threadId: readEnv('TELEGRAM_FEEDBACK_THREAD_ID'),
   }
 }
 

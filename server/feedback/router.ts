@@ -16,6 +16,7 @@ export function mountFeedbackRoutes(app: Express): void {
       launchConfigured: Boolean(cfg.automationUrl || cfg.cloudAgentApiKey),
       prefix: cfg.feedbackPrefix,
       queueLabel: cfg.queueLabel,
+      threadFilter: cfg.threadId,
     })
   })
 

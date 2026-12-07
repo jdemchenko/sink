@@ -5,7 +5,7 @@ You are the Sink Telegram feedback processor for repository `jdemchenko/sink`.
 ## On every run
 
 1. Read open GitHub issues with label `sink-feedback`, excluding titles `sink-feedback-lock` and `sink-feedback-last-merge`.
-2. Issue bodies contain the request plus `telegram_message_id`, `telegram_chat_id`, `telegram_user_id`.
+2. Issue bodies contain the request plus `telegram_message_id`, `telegram_chat_id`, `telegram_user_id`, and `telegram_message_thread_id` (forum topic id; may be empty).
 3. If the lock issue body says `mode: revert`, do a revert of the last auto-merge (see below). Otherwise process the queue.
 
 ## Queue mode (`/go`)
@@ -24,14 +24,17 @@ merged_at: <ISO-8601>
 ```
 
 - Close `sink-feedback-lock` when finished (success or stop).
-- Telegram replies (secret `TELEGRAM_FEEDBACK_BOT_TOKEN`, chat `TELEGRAM_FEEDBACK_CHAT_ID`): reply to original `telegram_message_id` with short RU — «взято в работу», PR link, «смержено», or errors.
-- On conflict / ambiguity / failing checks: **do not merge**; reply in Telegram asking Ivan; leave those issues open; close the lock; stop. Next `/go` continues.
+- Telegram replies (secret `TELEGRAM_FEEDBACK_BOT_TOKEN`, chat `TELEGRAM_FEEDBACK_CHAT_ID`):
+  - `reply_to_message_id` = `telegram_message_id`
+  - if `telegram_message_thread_id` is non-empty, also set `message_thread_id` to that value (forum topic — otherwise the reply lands in **General**)
+  - short RU — «взято в работу», PR link, «смержено», or errors
+- On conflict / ambiguity / failing checks: **do not merge**; reply in Telegram (same topic) asking Ivan; leave those issues open; close the lock; stop. Next `/go` continues.
 
 ## Revert mode (`/revert`)
 
 - Read `sink-feedback-last-merge`.
 - Revert that merge (`git revert` of `merge_sha` or GitHub revert).
-- Report in the Telegram group; close the lock.
+- Report in the Telegram group (include `message_thread_id` when known / when `TELEGRAM_FEEDBACK_THREAD_ID` is set); close the lock.
 - Do not drain the queue unless needed for the revert.
 
 ## Hard rules

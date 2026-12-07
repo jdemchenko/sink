@@ -195,13 +195,134 @@ async function findIssueByTitle(
     : null
 }
 
+/** Locks older than this are auto-closed so a dead Automation cannot block /go. */
+export const LOCK_STALE_MS = 20 * 60 * 1000
+
+export function parseLockedAtMs(body: string | null | undefined): number | null {
+  if (!body) return null
+  const m = body.match(/^locked_at:\s*(.+)$/m)
+  const raw = m?.[1]?.trim()
+  if (!raw) return null
+  const ms = Date.parse(raw)
+  return Number.isFinite(ms) ? ms : null
+}
+
+export function isLockStale(
+  body: string | null | undefined,
+  nowMs: number = Date.now(),
+  maxAgeMs: number = LOCK_STALE_MS,
+): boolean {
+  const lockedAt = parseLockedAtMs(body)
+  // Missing timestamp → treat as stale (legacy / broken locks).
+  if (lockedAt == null) return true
+  return nowMs - lockedAt >= maxAgeMs
+}
+
+export async function closeIssue(
+  cfg: FeedbackConfig,
+  issueNumber: number,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  if (!cfg.githubToken) {
+    return { ok: false, status: 0, error: 'FEEDBACK_GITHUB_TOKEN missing' }
+  }
+  const res = await fetchImpl(`${apiBase(cfg.githubRepo)}/issues/${issueNumber}`, {
+    method: 'PATCH',
+    headers: { ...headers(cfg.githubToken), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ state: 'closed' }),
+  })
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '')
+    return {
+      ok: false,
+      status: res.status,
+      error: `close #${issueNumber} HTTP ${res.status}: ${detail.slice(0, 120)}`,
+    }
+  }
+  return { ok: true }
+}
+
+/** All open lock issues (duplicates possible after a race). */
+export async function listOpenLocks(
+  cfg: FeedbackConfig,
+  fetchImpl: FetchLike = fetch,
+): Promise<Array<{ number: number; body: string }>> {
+  if (!cfg.githubToken) return []
+  const url = new URL(`${apiBase(cfg.githubRepo)}/issues`)
+  url.searchParams.set('state', 'open')
+  url.searchParams.set('labels', cfg.queueLabel)
+  url.searchParams.set('per_page', '50')
+  const res = await fetchImpl(url, { headers: headers(cfg.githubToken) })
+  if (!res.ok) return []
+  const data = (await res.json()) as Array<{
+    number: number
+    title: string
+    body: string
+    pull_request?: unknown
+  }>
+  return data
+    .filter((i) => !i.pull_request && i.title === cfg.lockIssueTitle)
+    .map((i) => ({ number: i.number, body: i.body || '' }))
+}
+
+export async function releaseStaleLocks(
+  cfg: FeedbackConfig,
+  fetchImpl: FetchLike = fetch,
+  nowMs: number = Date.now(),
+): Promise<{ closed: number[]; failed: string[] }> {
+  const locks = await listOpenLocks(cfg, fetchImpl)
+  const closed: number[] = []
+  const failed: string[] = []
+  for (const lock of locks) {
+    if (!isLockStale(lock.body, nowMs)) continue
+    const result = await closeIssue(cfg, lock.number, fetchImpl)
+    if (result.ok) closed.push(lock.number)
+    else failed.push(result.error)
+  }
+  return { closed, failed }
+}
+
+export async function releaseAllLocks(
+  cfg: FeedbackConfig,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ closed: number[]; failed: string[] }> {
+  const locks = await listOpenLocks(cfg, fetchImpl)
+  const closed: number[] = []
+  const failed: string[] = []
+  for (const lock of locks) {
+    const result = await closeIssue(cfg, lock.number, fetchImpl)
+    if (result.ok) closed.push(lock.number)
+    else failed.push(result.error)
+  }
+  return { closed, failed }
+}
+
+export async function closeIssueNumbers(
+  cfg: FeedbackConfig,
+  numbers: number[],
+  fetchImpl: FetchLike = fetch,
+): Promise<{ closed: number[]; failed: string[] }> {
+  const closed: number[] = []
+  const failed: string[] = []
+  for (const n of numbers) {
+    const result = await closeIssue(cfg, n, fetchImpl)
+    if (result.ok) closed.push(n)
+    else if (result.status === 404) continue
+    else failed.push(result.error)
+  }
+  return { closed, failed }
+}
+
 export async function readLockState(
   cfg: FeedbackConfig,
   fetchImpl: FetchLike = fetch,
-): Promise<{ locked: boolean; body: string | null }> {
+): Promise<{ locked: boolean; body: string | null; staleReleased?: number[] }> {
+  const stale = await releaseStaleLocks(cfg, fetchImpl)
   const issue = await findIssueByTitle(cfg, cfg.lockIssueTitle, fetchImpl)
-  if (!issue || issue.state !== 'open') return { locked: false, body: null }
-  return { locked: true, body: issue.body }
+  if (!issue || issue.state !== 'open') {
+    return { locked: false, body: null, staleReleased: stale.closed }
+  }
+  return { locked: true, body: issue.body, staleReleased: stale.closed }
 }
 
 export async function acquireLock(
@@ -210,6 +331,7 @@ export async function acquireLock(
   fetchImpl: FetchLike = fetch,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   if (!cfg.githubToken) return { ok: false, reason: 'no github token' }
+  await releaseStaleLocks(cfg, fetchImpl)
   const existing = await findIssueByTitle(cfg, cfg.lockIssueTitle, fetchImpl)
   if (existing && existing.state === 'open') {
     return { ok: false, reason: 'already locked' }

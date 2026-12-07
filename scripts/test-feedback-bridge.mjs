@@ -27,6 +27,7 @@ function runTs(code) {
 {
   const out = runTs(`
 import { parseFeedbackMessage, isAllowedUser, isAdminUser, isAllowedChat, isAllowedThread, idHint } from './server/feedback/parse.ts'
+import { isLockStale, parseLockedAtMs, LOCK_STALE_MS } from './server/feedback/githubQueue.ts'
 const cases = [
   [parseFeedbackMessage('#правка починить seek', '#правка'), { kind: 'enqueue', text: 'починить seek' }],
   [parseFeedbackMessage('#Правка: кнопка', '#правка'), { kind: 'enqueue', text: 'кнопка' }],
@@ -34,6 +35,8 @@ const cases = [
   [parseFeedbackMessage('/go@SinkFeedbackBot', '#правка'), { kind: 'go' }],
   [parseFeedbackMessage('/revert', '#правка'), { kind: 'revert' }],
   [parseFeedbackMessage('/status', '#правка'), { kind: 'status' }],
+  [parseFeedbackMessage('/unlock', '#правка'), { kind: 'unlock' }],
+  [parseFeedbackMessage('/unlock@SinkFeedbackBot', '#правка'), { kind: 'unlock' }],
   [parseFeedbackMessage('просто текст', '#правка'), { kind: 'ignore' }],
   [parseFeedbackMessage('#правка', '#правка'), { kind: 'ignore' }],
 ]
@@ -63,6 +66,12 @@ if (isAllowedThread(undefined, '2')) process.exit(10)
 if (isAllowedThread(null, '2')) process.exit(11)
 const hint = idHint('-1005674518406')
 if (!hint.configured || !hint.looksLikeGroup || hint.suffix !== '8406') process.exit(12)
+const now = Date.parse('2026-12-07T15:00:00.000Z')
+if (!isLockStale('locked_at: 2026-12-07T14:00:00.000Z', now)) process.exit(13)
+if (isLockStale('locked_at: 2026-12-07T14:50:00.000Z', now)) process.exit(14)
+if (!isLockStale('no timestamp here', now)) process.exit(15)
+if (parseLockedAtMs('locked_at: 2026-12-07T14:50:00.000Z') !== Date.parse('2026-12-07T14:50:00.000Z')) process.exit(16)
+if (LOCK_STALE_MS !== 20 * 60 * 1000) process.exit(17)
 console.log('parse:ok')
 `)
   assert.match(out, /parse:ok/)
@@ -366,6 +375,49 @@ const adminGo = await handleTelegramFeedbackUpdate(cfg, {
 if (!adminGo.body.launched) {
   console.error(adminGo)
   process.exit(44)
+}
+
+// Seed an open lock + test issue numbers; /unlock must close them.
+const openIssues = [
+  { number: 27, title: 'sink-feedback-lock', body: 'locked_at: 2026-01-01T00:00:00.000Z', html_url: 'https://gh/27', state: 'open' },
+  { number: 25, title: 'feedback: тест', body: 'x', html_url: 'https://gh/25', state: 'open' },
+  { number: 30, title: 'feedback: real', body: 'real', html_url: 'https://gh/30', state: 'open' },
+]
+const closed = new Set()
+const unlockFetch = async (url, init = {}) => {
+  const u = String(url)
+  const method = init.method || 'GET'
+  if (u.includes('/issues') && method === 'GET') {
+    return new Response(JSON.stringify(openIssues.filter((i) => !closed.has(i.number))), { status: 200 })
+  }
+  if (method === 'PATCH' && u.includes('/issues/')) {
+    const n = Number(u.split('/').pop())
+    const body = JSON.parse(String(init.body || '{}'))
+    if (body.state === 'closed') closed.add(n)
+    return new Response(JSON.stringify({ number: n, state: 'closed' }), { status: 200 })
+  }
+  if (u.includes('api.telegram.org')) {
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }
+  return new Response('nope', { status: 404 })
+}
+const unlocked = await handleTelegramFeedbackUpdate(cfg, {
+  message: {
+    message_id: 33,
+    message_thread_id: 2,
+    text: '/unlock',
+    chat: { id: -1005674518406 },
+    from: { id: 7 },
+  },
+}, unlockFetch)
+const closedList = unlocked.body.closed || []
+if (!unlocked.body.unlocked || !closedList.includes(27) || !closedList.includes(25)) {
+  console.error(unlocked, Array.from(closed))
+  process.exit(45)
+}
+if (closedList.includes(30) || closed.has(30)) {
+  console.error('must not close real #30', unlocked)
+  process.exit(46)
 }
 
 console.log('allow-star:ok')

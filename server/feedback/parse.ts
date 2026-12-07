@@ -3,6 +3,7 @@ export type FeedbackIntent =
   | { kind: 'go' }
   | { kind: 'revert' }
   | { kind: 'status' }
+  | { kind: 'unlock' }
   | { kind: 'ignore' }
 
 /** Parse a Telegram message text into a feedback intent. Prefix match is case-insensitive. */
@@ -14,6 +15,7 @@ export function parseFeedbackMessage(text: string, prefix: string): FeedbackInte
   if (command === '/go') return { kind: 'go' }
   if (command === '/revert') return { kind: 'revert' }
   if (command === '/status') return { kind: 'status' }
+  if (command === '/unlock') return { kind: 'unlock' }
 
   const normalizedPrefix = prefix.trim().toLowerCase()
   const lower = raw.toLowerCase()

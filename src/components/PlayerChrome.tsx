@@ -16,6 +16,8 @@ type Props = {
   lyricsOpen: boolean
   hasAutoLyrics?: boolean
   embedError: string | null
+  hidden?: boolean
+  onToggleHidden?: () => void
   onTogglePlay: () => void
   onPrev: () => void
   onNext: () => void
@@ -48,6 +50,8 @@ export function PlayerChrome({
   lyricsOpen,
   hasAutoLyrics = false,
   embedError,
+  hidden = false,
+  onToggleHidden,
   onTogglePlay,
   onPrev,
   onNext,
@@ -130,7 +134,11 @@ export function PlayerChrome({
         </div>
       </div>
 
-      <footer className="player-chrome" aria-label="Плеер">
+      <footer
+        className={`player-chrome ${hidden ? 'is-hidden' : ''}`}
+        aria-label="Плеер"
+        aria-hidden={hidden || undefined}
+      >
         <div className={`player-chrome__scrub ${scrubbing ? 'is-scrubbing' : ''}`}>
           <div className="player-chrome__progress" aria-hidden="true">
             <div className="player-chrome__progress-fill" style={{ width: `${progress}%` }} />
@@ -168,15 +176,17 @@ export function PlayerChrome({
           <div className="player-chrome__error" role="status">
             <span>{embedError}</span>
             <span className="player-chrome__error-actions">
-              {track?.youtubeId && (
-                <a
+              {canPlay && (
+                <button
+                  type="button"
                   className="player-chrome__error-btn"
-                  href={`https://www.youtube.com/watch?v=${track.youtubeId}`}
-                  target="_blank"
-                  rel="noreferrer"
+                  onClick={() => {
+                    onClearError()
+                    if (!isPlaying) onTogglePlay()
+                  }}
                 >
-                  Открыть на YouTube
-                </a>
+                  Повтор
+                </button>
               )}
               {queueCount > 1 && (
                 <button type="button" className="player-chrome__error-btn" onClick={onNext}>
@@ -270,9 +280,34 @@ export function PlayerChrome({
             >
               <VideoIcon />
             </button>
+            {onToggleHidden && (
+              <button
+                type="button"
+                className="btn btn--icon player-chrome__ctrl player-chrome__hide"
+                onClick={onToggleHidden}
+                aria-label="Скрыть плеер"
+                title="Скрыть плеер"
+              >
+                <ChevronDownIcon />
+              </button>
+            )}
           </div>
         </div>
       </footer>
+
+      {hidden && onToggleHidden && (
+        <button
+          type="button"
+          className={`player-restore-pill ${isPlaying ? 'is-playing' : ''}`}
+          onClick={onToggleHidden}
+          aria-label="Показать плеер"
+          title="Показать плеер"
+        >
+          <ChevronUpIcon />
+          {isPlaying && <span className="player-restore-pill__dot" aria-hidden="true" />}
+          <span>Плеер</span>
+        </button>
+      )}
     </>
   )
 }
@@ -329,6 +364,22 @@ function VideoIcon() {
   return (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d="M4 6h12a2 2 0 0 1 2 2v1.5l4-2.5v11l-4-2.5V16a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z" />
+    </svg>
+  )
+}
+
+function ChevronDownIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  )
+}
+
+function ChevronUpIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m18 15-6-6-6 6" />
     </svg>
   )
 }

@@ -2,6 +2,10 @@
   min-height: 100dvh;
 }
 
+.app-shell.is-player-hidden {
+  --player-height: 0px;
+}
+
 .skip-link {
   position: absolute;
   left: 0.75rem;

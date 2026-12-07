@@ -1,0 +1,613 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		21FF24E14B6AC3A0506F0135 /* AppCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DDB416D387EB7FCBE9FBEFB /* AppCoordinator.swift */; };
+		D547EAB5A9BE1229EDE49F61 /* SinkBrowserApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A54C957BFEEF35F8DF1822B /* SinkBrowserApp.swift */; };
+		754FB042D0F531D7DAD62FCF /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = D379DAB7BDCAF76A2C284CA0 /* Theme.swift */; };
+		35368FEFF6928429C658E86E /* BookmarksStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCE6413F1ACD9618ABDEC0F9 /* BookmarksStore.swift */; };
+		5AE89828A9C99384FBC63D3A /* BrowserWebViewFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DAEFB6BBC4B32EF636039F8 /* BrowserWebViewFactory.swift */; };
+		033BD5C9DBA33CF46823BDCE /* ContentBlockerManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0B9E0B4F484C03E850C8A3 /* ContentBlockerManager.swift */; };
+		CABFBD044CB1DA33D774A1BC /* DownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2BCD96BA6101F9A540CF0B /* DownloadManager.swift */; };
+		D0823B2001B33D6F03F8D1E6 /* HTTPSUpgradePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0314A045263B4B20584F3E26 /* HTTPSUpgradePolicy.swift */; };
+		EA9FC984CFDE6867B06C5F3C /* TabManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D871700A25A22361CC7C230B /* TabManager.swift */; };
+		72FC3D8778DCFEDB55FBBCB0 /* WebViewContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90B5FDB5A162911890E88065 /* WebViewContainer.swift */; };
+		C566E29AFA6B19D3CDE9F79B /* AudioSessionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4AA27B00848666148E32712 /* AudioSessionManager.swift */; };
+		A5DD22C6B2EFF986C64852E0 /* MediaBackgroundingEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68EBD239242E0BBDCF36AB17 /* MediaBackgroundingEngine.swift */; };
+		626A6696018C430E6D283241 /* NowPlayingBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A78193D865D234251C06987 /* NowPlayingBridge.swift */; };
+		9EC8C13E44E2B4143912AB48 /* BookmarkItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D50C0902054067BC1F1433E /* BookmarkItem.swift */; };
+		1442E4691EE58CDAE955B07B /* BrowserSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11E07DA5123495C176BE9692 /* BrowserSettings.swift */; };
+		9FF70C3BF6B2FF51D03CB81E /* BrowserTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = D25B4249A851DA0AB105E837 /* BrowserTab.swift */; };
+		C4EC3198ACAB145904719ABD /* SinkModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 159F4228C2CB7FDBAEDD035C /* SinkModels.swift */; };
+		7971CB936F094B58232000D1 /* MusicLinkDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E80FB8BA7195541D67A7592 /* MusicLinkDetector.swift */; };
+		0D6FD9E8719FC5477ACD40F2 /* SinkExtensionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = FE8F2294E31E7B33F1D42A7B /* SinkExtensionController.swift */; };
+		3A63B582A5ABD7DFC49E63D3 /* SinkExtensionSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D7656167CF5F8398C780CC6 /* SinkExtensionSheetView.swift */; };
+		4905F27C7470B1F5B986882F /* SinkImportTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCB884EC77692532FAD34F8A /* SinkImportTabView.swift */; };
+		659C023ABAC37CD1F0989892 /* SinkLibraryTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8938E85013D4B0F3363F793 /* SinkLibraryTabView.swift */; };
+		CB3563ABDCD8E722FF130CE8 /* SinkMiniPlayerBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D6294CD04D9ED881C884C80 /* SinkMiniPlayerBar.swift */; };
+		0DCD347ABB5E4D83B277F27B /* SinkPlayerTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A66B0E7A3D1B601BF5AD277E /* SinkPlayerTabView.swift */; };
+		50412E7960B03B9DA3CEC1BF /* AddressBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04C60FDE9C2AE9760B151E03 /* AddressBarView.swift */; };
+		44F32F2CF3536261C980EAB8 /* BookmarksHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C857D7484D0A7921C2DBA9EF /* BookmarksHistoryView.swift */; };
+		63EA6563DDD90927E60CEC17 /* BrowserRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C628AE04D41DA0C44C394BF /* BrowserRootView.swift */; };
+		C3AC275FB26A842B37B9C1AD /* BrowserToolbarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A9A1377F2574F59255A5999 /* BrowserToolbarView.swift */; };
+		E395DC3DF8AD90104761CA47 /* DownloadsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2E69B85EF053046F3F33300 /* DownloadsView.swift */; };
+		8D7FB263B136910A30BCE613 /* FindInPageBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F149FBE9ED8A5AFF76998CB5 /* FindInPageBar.swift */; };
+		557CE4CDEC3630B92EFBE387 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 295083CDF70D03B9CB53F097 /* OnboardingView.swift */; };
+		4E1AB78FA6486DC14F64E3B1 /* SecurityPopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBD4481E2B30D60890489721 /* SecurityPopoverView.swift */; };
+		F33B05C32B0FFD8A74213C5D /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 066CD1327ADD17EDE9D4DA1A /* SettingsView.swift */; };
+		175288D4E7550A28B312BC41 /* ShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8208F1AE6DF0CC8B8F86B3D3 /* ShareSheet.swift */; };
+		42DE7390EEB522F36195A9D0 /* StartPageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A94B6B8653B6B84673D5B642 /* StartPageView.swift */; };
+		74F9AC01E52F26C7B2ACA3A1 /* TabSwitcherView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A6EA51A9C27517394D9C662 /* TabSwitcherView.swift */; };
+		9BE4E25C4A159CC96ACDB97C /* FindInPageScript.js in Resources */ = {isa = PBXBuildFile; fileRef = F4E9AD9C849E841608EC07F6 /* FindInPageScript.js */; };
+		316FD6103E3EDD1FB2B0E62B /* MediaBackgroundingScript.js in Resources */ = {isa = PBXBuildFile; fileRef = C07894F033405557A9B9345A /* MediaBackgroundingScript.js */; };
+		0F4FE7F97C5C42EEF4FECAD2 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B566FB00376D9AB16C1340B4 /* PrivacyInfo.xcprivacy */; };
+		CC8710438FCC821B9785B9AC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 490382F94FD03F715EEC0917 /* Assets.xcassets */; };
+		4BFB76C6B871ABFA9FC54B6A /* SinkBridgeScript.js in Resources */ = {isa = PBXBuildFile; fileRef = CF330A9315099B4852FD1BC0 /* SinkBridgeScript.js */; };
+		E10000080000000000000008 /* AdBlockerScript.js in Resources */ = {isa = PBXBuildFile; fileRef = E20000080000000000000008 /* AdBlockerScript.js */; };
+		E10000010000000000000001 /* SinkEmbeddedServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000010000000000000001 /* SinkEmbeddedServer.swift */; };
+		E10000020000000000000002 /* SinkImportEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000020000000000000002 /* SinkImportEngine.swift */; };
+		E10000030000000000000003 /* SinkLyricsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000030000000000000003 /* SinkLyricsService.swift */; };
+		E10000040000000000000004 /* SinkSQLiteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000040000000000000004 /* SinkSQLiteStore.swift */; };
+		E10000050000000000000005 /* SinkSourceFetchers.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000050000000000000005 /* SinkSourceFetchers.swift */; };
+		E10000060000000000000006 /* SinkURLParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000060000000000000006 /* SinkURLParser.swift */; };
+		E10000070000000000000007 /* SinkWebApp in Resources */ = {isa = PBXBuildFile; fileRef = E20000070000000000000007 /* SinkWebApp */; };
+		21F98A67011C52C91061F010 /* HTTPSUpgradePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200671625C14929EA424F628 /* HTTPSUpgradePolicyTests.swift */; };
+		017CBE16A56EAE1D5F278DA5 /* MusicLinkDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66472A128074D2481A937D7C /* MusicLinkDetectorTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		EE65A0BA95A95C5C713004F6 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F37737C2BE7F0F803664C4E8 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3C22F17545C599B466AFFDBF;
+			remoteInfo = SinkBrowser;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		8DDB416D387EB7FCBE9FBEFB /* AppCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppCoordinator.swift"; path = "SinkBrowser/App/AppCoordinator.swift"; sourceTree = SOURCE_ROOT; };
+		4A54C957BFEEF35F8DF1822B /* SinkBrowserApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkBrowserApp.swift"; path = "SinkBrowser/App/SinkBrowserApp.swift"; sourceTree = SOURCE_ROOT; };
+		D379DAB7BDCAF76A2C284CA0 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Theme.swift"; path = "SinkBrowser/App/Theme.swift"; sourceTree = SOURCE_ROOT; };
+		BCE6413F1ACD9618ABDEC0F9 /* BookmarksStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BookmarksStore.swift"; path = "SinkBrowser/Browser/BookmarksStore.swift"; sourceTree = SOURCE_ROOT; };
+		8DAEFB6BBC4B32EF636039F8 /* BrowserWebViewFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserWebViewFactory.swift"; path = "SinkBrowser/Browser/BrowserWebViewFactory.swift"; sourceTree = SOURCE_ROOT; };
+		7B0B9E0B4F484C03E850C8A3 /* ContentBlockerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ContentBlockerManager.swift"; path = "SinkBrowser/Browser/ContentBlockerManager.swift"; sourceTree = SOURCE_ROOT; };
+		E20000080000000000000008 /* AdBlockerScript.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "AdBlockerScript.js"; path = "SinkBrowser/Browser/AdBlockerScript.js"; sourceTree = SOURCE_ROOT; };
+		EB2BCD96BA6101F9A540CF0B /* DownloadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DownloadManager.swift"; path = "SinkBrowser/Browser/DownloadManager.swift"; sourceTree = SOURCE_ROOT; };
+		0314A045263B4B20584F3E26 /* HTTPSUpgradePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HTTPSUpgradePolicy.swift"; path = "SinkBrowser/Browser/HTTPSUpgradePolicy.swift"; sourceTree = SOURCE_ROOT; };
+		D871700A25A22361CC7C230B /* TabManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TabManager.swift"; path = "SinkBrowser/Browser/TabManager.swift"; sourceTree = SOURCE_ROOT; };
+		90B5FDB5A162911890E88065 /* WebViewContainer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WebViewContainer.swift"; path = "SinkBrowser/Browser/WebViewContainer.swift"; sourceTree = SOURCE_ROOT; };
+		F4AA27B00848666148E32712 /* AudioSessionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AudioSessionManager.swift"; path = "SinkBrowser/MediaBackgrounding/AudioSessionManager.swift"; sourceTree = SOURCE_ROOT; };
+		68EBD239242E0BBDCF36AB17 /* MediaBackgroundingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MediaBackgroundingEngine.swift"; path = "SinkBrowser/MediaBackgrounding/MediaBackgroundingEngine.swift"; sourceTree = SOURCE_ROOT; };
+		7A78193D865D234251C06987 /* NowPlayingBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "NowPlayingBridge.swift"; path = "SinkBrowser/MediaBackgrounding/NowPlayingBridge.swift"; sourceTree = SOURCE_ROOT; };
+		F4E9AD9C849E841608EC07F6 /* FindInPageScript.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "FindInPageScript.js"; path = "SinkBrowser/MediaBackgrounding/Resources/FindInPageScript.js"; sourceTree = SOURCE_ROOT; };
+		C07894F033405557A9B9345A /* MediaBackgroundingScript.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "MediaBackgroundingScript.js"; path = "SinkBrowser/MediaBackgrounding/Resources/MediaBackgroundingScript.js"; sourceTree = SOURCE_ROOT; };
+		9D50C0902054067BC1F1433E /* BookmarkItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BookmarkItem.swift"; path = "SinkBrowser/Models/BookmarkItem.swift"; sourceTree = SOURCE_ROOT; };
+		11E07DA5123495C176BE9692 /* BrowserSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserSettings.swift"; path = "SinkBrowser/Models/BrowserSettings.swift"; sourceTree = SOURCE_ROOT; };
+		D25B4249A851DA0AB105E837 /* BrowserTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserTab.swift"; path = "SinkBrowser/Models/BrowserTab.swift"; sourceTree = SOURCE_ROOT; };
+		159F4228C2CB7FDBAEDD035C /* SinkModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkModels.swift"; path = "SinkBrowser/Models/SinkModels.swift"; sourceTree = SOURCE_ROOT; };
+		490382F94FD03F715EEC0917 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "SinkBrowser/Resources/Assets.xcassets"; sourceTree = SOURCE_ROOT; };
+		6DE36D54E5A5296366286C32 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "SinkBrowser/Resources/Info.plist"; sourceTree = SOURCE_ROOT; };
+		B566FB00376D9AB16C1340B4 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; name = "PrivacyInfo.xcprivacy"; path = "SinkBrowser/Resources/PrivacyInfo.xcprivacy"; sourceTree = SOURCE_ROOT; };
+		0E80FB8BA7195541D67A7592 /* MusicLinkDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MusicLinkDetector.swift"; path = "SinkBrowser/SinkExtension/MusicLinkDetector.swift"; sourceTree = SOURCE_ROOT; };
+		CF330A9315099B4852FD1BC0 /* SinkBridgeScript.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = "SinkBridgeScript.js"; path = "SinkBrowser/SinkExtension/Resources/SinkBridgeScript.js"; sourceTree = SOURCE_ROOT; };
+		FE8F2294E31E7B33F1D42A7B /* SinkExtensionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkExtensionController.swift"; path = "SinkBrowser/SinkExtension/SinkExtensionController.swift"; sourceTree = SOURCE_ROOT; };
+		9D7656167CF5F8398C780CC6 /* SinkExtensionSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkExtensionSheetView.swift"; path = "SinkBrowser/SinkExtension/Views/SinkExtensionSheetView.swift"; sourceTree = SOURCE_ROOT; };
+		BCB884EC77692532FAD34F8A /* SinkImportTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkImportTabView.swift"; path = "SinkBrowser/SinkExtension/Views/SinkImportTabView.swift"; sourceTree = SOURCE_ROOT; };
+		E8938E85013D4B0F3363F793 /* SinkLibraryTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkLibraryTabView.swift"; path = "SinkBrowser/SinkExtension/Views/SinkLibraryTabView.swift"; sourceTree = SOURCE_ROOT; };
+		0D6294CD04D9ED881C884C80 /* SinkMiniPlayerBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkMiniPlayerBar.swift"; path = "SinkBrowser/SinkExtension/Views/SinkMiniPlayerBar.swift"; sourceTree = SOURCE_ROOT; };
+		A66B0E7A3D1B601BF5AD277E /* SinkPlayerTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkPlayerTabView.swift"; path = "SinkBrowser/SinkExtension/Views/SinkPlayerTabView.swift"; sourceTree = SOURCE_ROOT; };
+		04C60FDE9C2AE9760B151E03 /* AddressBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AddressBarView.swift"; path = "SinkBrowser/Views/AddressBarView.swift"; sourceTree = SOURCE_ROOT; };
+		C857D7484D0A7921C2DBA9EF /* BookmarksHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BookmarksHistoryView.swift"; path = "SinkBrowser/Views/BookmarksHistoryView.swift"; sourceTree = SOURCE_ROOT; };
+		7C628AE04D41DA0C44C394BF /* BrowserRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserRootView.swift"; path = "SinkBrowser/Views/BrowserRootView.swift"; sourceTree = SOURCE_ROOT; };
+		5A9A1377F2574F59255A5999 /* BrowserToolbarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "BrowserToolbarView.swift"; path = "SinkBrowser/Views/BrowserToolbarView.swift"; sourceTree = SOURCE_ROOT; };
+		E2E69B85EF053046F3F33300 /* DownloadsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DownloadsView.swift"; path = "SinkBrowser/Views/DownloadsView.swift"; sourceTree = SOURCE_ROOT; };
+		F149FBE9ED8A5AFF76998CB5 /* FindInPageBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FindInPageBar.swift"; path = "SinkBrowser/Views/FindInPageBar.swift"; sourceTree = SOURCE_ROOT; };
+		295083CDF70D03B9CB53F097 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "OnboardingView.swift"; path = "SinkBrowser/Views/OnboardingView.swift"; sourceTree = SOURCE_ROOT; };
+		EBD4481E2B30D60890489721 /* SecurityPopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SecurityPopoverView.swift"; path = "SinkBrowser/Views/SecurityPopoverView.swift"; sourceTree = SOURCE_ROOT; };
+		066CD1327ADD17EDE9D4DA1A /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsView.swift"; path = "SinkBrowser/Views/SettingsView.swift"; sourceTree = SOURCE_ROOT; };
+		8208F1AE6DF0CC8B8F86B3D3 /* ShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ShareSheet.swift"; path = "SinkBrowser/Views/ShareSheet.swift"; sourceTree = SOURCE_ROOT; };
+		A94B6B8653B6B84673D5B642 /* StartPageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StartPageView.swift"; path = "SinkBrowser/Views/StartPageView.swift"; sourceTree = SOURCE_ROOT; };
+		6A6EA51A9C27517394D9C662 /* TabSwitcherView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TabSwitcherView.swift"; path = "SinkBrowser/Views/TabSwitcherView.swift"; sourceTree = SOURCE_ROOT; };
+		E20000010000000000000001 /* SinkEmbeddedServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkEmbeddedServer.swift"; path = "SinkBrowser/EmbeddedServer/SinkEmbeddedServer.swift"; sourceTree = SOURCE_ROOT; };
+		E20000020000000000000002 /* SinkImportEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkImportEngine.swift"; path = "SinkBrowser/EmbeddedServer/SinkImportEngine.swift"; sourceTree = SOURCE_ROOT; };
+		E20000030000000000000003 /* SinkLyricsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkLyricsService.swift"; path = "SinkBrowser/EmbeddedServer/SinkLyricsService.swift"; sourceTree = SOURCE_ROOT; };
+		E20000040000000000000004 /* SinkSQLiteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkSQLiteStore.swift"; path = "SinkBrowser/EmbeddedServer/SinkSQLiteStore.swift"; sourceTree = SOURCE_ROOT; };
+		E20000050000000000000005 /* SinkSourceFetchers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkSourceFetchers.swift"; path = "SinkBrowser/EmbeddedServer/SinkSourceFetchers.swift"; sourceTree = SOURCE_ROOT; };
+		E20000060000000000000006 /* SinkURLParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SinkURLParser.swift"; path = "SinkBrowser/EmbeddedServer/SinkURLParser.swift"; sourceTree = SOURCE_ROOT; };
+		E20000070000000000000007 /* SinkWebApp */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "SinkWebApp"; path = "SinkBrowser/EmbeddedServer/SinkWebApp"; sourceTree = SOURCE_ROOT; };
+		200671625C14929EA424F628 /* HTTPSUpgradePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HTTPSUpgradePolicyTests.swift"; path = "SinkBrowserTests/HTTPSUpgradePolicyTests.swift"; sourceTree = SOURCE_ROOT; };
+		66472A128074D2481A937D7C /* MusicLinkDetectorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MusicLinkDetectorTests.swift"; path = "SinkBrowserTests/MusicLinkDetectorTests.swift"; sourceTree = SOURCE_ROOT; };
+		ECF9C522290BF851BD8CD148 /* SinkBrowser.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SinkBrowser.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3DBBB97E980C4F5B8720481B /* SinkBrowserTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SinkBrowserTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		0E11BAECE2F0F99D25855549 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A003897F46D862EA69DD8B18 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		12AE5A06956B641823626CDA /* App */ = {
+			isa = PBXGroup;
+			children = (
+				8DDB416D387EB7FCBE9FBEFB /* AppCoordinator.swift */,
+				4A54C957BFEEF35F8DF1822B /* SinkBrowserApp.swift */,
+				D379DAB7BDCAF76A2C284CA0 /* Theme.swift */,
+			);
+			name = "App";
+			sourceTree = "<group>";
+		};
+		58599ACF7D82D7E83354E112 /* Browser */ = {
+			isa = PBXGroup;
+			children = (
+				BCE6413F1ACD9618ABDEC0F9 /* BookmarksStore.swift */,
+				8DAEFB6BBC4B32EF636039F8 /* BrowserWebViewFactory.swift */,
+				7B0B9E0B4F484C03E850C8A3 /* ContentBlockerManager.swift */,
+				E20000080000000000000008 /* AdBlockerScript.js */,
+				EB2BCD96BA6101F9A540CF0B /* DownloadManager.swift */,
+				0314A045263B4B20584F3E26 /* HTTPSUpgradePolicy.swift */,
+				D871700A25A22361CC7C230B /* TabManager.swift */,
+				90B5FDB5A162911890E88065 /* WebViewContainer.swift */,
+			);
+			name = "Browser";
+			sourceTree = "<group>";
+		};
+		3F0532CCD0BFBA4F98AE9CCD /* MediaBackgrounding */ = {
+			isa = PBXGroup;
+			children = (
+				F4AA27B00848666148E32712 /* AudioSessionManager.swift */,
+				68EBD239242E0BBDCF36AB17 /* MediaBackgroundingEngine.swift */,
+				7A78193D865D234251C06987 /* NowPlayingBridge.swift */,
+				F4E9AD9C849E841608EC07F6 /* FindInPageScript.js */,
+				C07894F033405557A9B9345A /* MediaBackgroundingScript.js */,
+			);
+			name = "MediaBackgrounding";
+			sourceTree = "<group>";
+		};
+		1464CBA0DA038D4A68351AA5 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				9D50C0902054067BC1F1433E /* BookmarkItem.swift */,
+				11E07DA5123495C176BE9692 /* BrowserSettings.swift */,
+				D25B4249A851DA0AB105E837 /* BrowserTab.swift */,
+				159F4228C2CB7FDBAEDD035C /* SinkModels.swift */,
+			);
+			name = "Models";
+			sourceTree = "<group>";
+		};
+		BC357E9C481EDF657FE7BD60 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				490382F94FD03F715EEC0917 /* Assets.xcassets */,
+				6DE36D54E5A5296366286C32 /* Info.plist */,
+				B566FB00376D9AB16C1340B4 /* PrivacyInfo.xcprivacy */,
+			);
+			name = "Resources";
+			sourceTree = "<group>";
+		};
+		EC34739A9BE367EFA2B0B712 /* SinkExtension */ = {
+			isa = PBXGroup;
+			children = (
+				0E80FB8BA7195541D67A7592 /* MusicLinkDetector.swift */,
+				CF330A9315099B4852FD1BC0 /* SinkBridgeScript.js */,
+				FE8F2294E31E7B33F1D42A7B /* SinkExtensionController.swift */,
+				9D7656167CF5F8398C780CC6 /* SinkExtensionSheetView.swift */,
+				BCB884EC77692532FAD34F8A /* SinkImportTabView.swift */,
+				E8938E85013D4B0F3363F793 /* SinkLibraryTabView.swift */,
+				0D6294CD04D9ED881C884C80 /* SinkMiniPlayerBar.swift */,
+				A66B0E7A3D1B601BF5AD277E /* SinkPlayerTabView.swift */,
+			);
+			name = "SinkExtension";
+			sourceTree = "<group>";
+		};
+		7B5453E12F55140E752FF953 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				04C60FDE9C2AE9760B151E03 /* AddressBarView.swift */,
+				C857D7484D0A7921C2DBA9EF /* BookmarksHistoryView.swift */,
+				7C628AE04D41DA0C44C394BF /* BrowserRootView.swift */,
+				5A9A1377F2574F59255A5999 /* BrowserToolbarView.swift */,
+				E2E69B85EF053046F3F33300 /* DownloadsView.swift */,
+				F149FBE9ED8A5AFF76998CB5 /* FindInPageBar.swift */,
+				295083CDF70D03B9CB53F097 /* OnboardingView.swift */,
+				EBD4481E2B30D60890489721 /* SecurityPopoverView.swift */,
+				066CD1327ADD17EDE9D4DA1A /* SettingsView.swift */,
+				8208F1AE6DF0CC8B8F86B3D3 /* ShareSheet.swift */,
+				A94B6B8653B6B84673D5B642 /* StartPageView.swift */,
+				6A6EA51A9C27517394D9C662 /* TabSwitcherView.swift */,
+			);
+			name = "Views";
+			sourceTree = "<group>";
+		};
+		E30000010000000000000001 /* EmbeddedServer */ = {
+			isa = PBXGroup;
+			children = (
+				E20000010000000000000001 /* SinkEmbeddedServer.swift */,
+				E20000020000000000000002 /* SinkImportEngine.swift */,
+				E20000030000000000000003 /* SinkLyricsService.swift */,
+				E20000040000000000000004 /* SinkSQLiteStore.swift */,
+				E20000050000000000000005 /* SinkSourceFetchers.swift */,
+				E20000060000000000000006 /* SinkURLParser.swift */,
+				E20000070000000000000007 /* SinkWebApp */,
+			);
+			name = "EmbeddedServer";
+			sourceTree = "<group>";
+		};
+		4C4FB0DEE112EC950C6BD5A1 /* SinkBrowser */ = {
+			isa = PBXGroup;
+			children = (
+				12AE5A06956B641823626CDA /* App */,
+				58599ACF7D82D7E83354E112 /* Browser */,
+				E30000010000000000000001 /* EmbeddedServer */,
+				3F0532CCD0BFBA4F98AE9CCD /* MediaBackgrounding */,
+				1464CBA0DA038D4A68351AA5 /* Models */,
+				BC357E9C481EDF657FE7BD60 /* Resources */,
+				EC34739A9BE367EFA2B0B712 /* SinkExtension */,
+				7B5453E12F55140E752FF953 /* Views */,
+			);
+			name = "SinkBrowser";
+			sourceTree = "<group>";
+		};
+		98D390B8B5788A5CF63D138E /* SinkBrowserTests */ = {
+			isa = PBXGroup;
+			children = (
+				200671625C14929EA424F628 /* HTTPSUpgradePolicyTests.swift */,
+				66472A128074D2481A937D7C /* MusicLinkDetectorTests.swift */,
+			);
+			name = "SinkBrowserTests";
+			sourceTree = "<group>";
+		};
+		C769FEA752C22F7B25D62158 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				ECF9C522290BF851BD8CD148 /* SinkBrowser.app */,
+				3DBBB97E980C4F5B8720481B /* SinkBrowserTests.xctest */,
+			);
+			name = "Products";
+			sourceTree = "<group>";
+		};
+		851AAB9C48BB21B0C2C1AD12 /*  */ = {
+			isa = PBXGroup;
+			children = (
+				4C4FB0DEE112EC950C6BD5A1 /* SinkBrowser */,
+				98D390B8B5788A5CF63D138E /* SinkBrowserTests */,
+				C769FEA752C22F7B25D62158 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		3C22F17545C599B466AFFDBF /* SinkBrowser */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 81F49444CB2F6C145A55E68B /* Build configuration list for PBXNativeTarget "SinkBrowser" */;
+			buildPhases = (
+				19DEBD7C556826355AD3BAB0 /* Sources */,
+				0E11BAECE2F0F99D25855549 /* Frameworks */,
+				A1C095E80DD6ECE2EEB4778A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SinkBrowser;
+			productName = SinkBrowser;
+			productReference = ECF9C522290BF851BD8CD148 /* SinkBrowser.app */;
+			productType = "com.apple.product-type.application";
+		};
+		C5DCF8926E877E2E4FB13D0D /* SinkBrowserTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7F2FE68143401B099A9F2E99 /* Build configuration list for PBXNativeTarget "SinkBrowserTests" */;
+			buildPhases = (
+				782885C19E577A5716F50E84 /* Sources */,
+				A003897F46D862EA69DD8B18 /* Frameworks */,
+				D118909C11CACB7DFA705792 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				F589EF3AEE459264908118B5 /* PBXTargetDependency */,
+			);
+			name = SinkBrowserTests;
+			productName = SinkBrowserTests;
+			productReference = 3DBBB97E980C4F5B8720481B /* SinkBrowserTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F37737C2BE7F0F803664C4E8 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1540;
+				LastUpgradeCheck = 1540;
+				TargetAttributes = {
+					3C22F17545C599B466AFFDBF = {
+						CreatedOnToolsVersion = 15.4;
+					};
+					C5DCF8926E877E2E4FB13D0D = {
+						CreatedOnToolsVersion = 15.4;
+						TestTargetID = 3C22F17545C599B466AFFDBF;
+					};
+				};
+			};
+			buildConfigurationList = AD1FAECF431DB1192FDD043C /* Build configuration list for PBXProject "SinkBrowser" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = ru;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				ru,
+				en,
+				Base,
+			);
+			mainGroup = 851AAB9C48BB21B0C2C1AD12;
+			productRefGroup = C769FEA752C22F7B25D62158 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				3C22F17545C599B466AFFDBF /* SinkBrowser */,
+				C5DCF8926E877E2E4FB13D0D /* SinkBrowserTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A1C095E80DD6ECE2EEB4778A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9BE4E25C4A159CC96ACDB97C /* FindInPageScript.js */,
+				316FD6103E3EDD1FB2B0E62B /* MediaBackgroundingScript.js */,
+				0F4FE7F97C5C42EEF4FECAD2 /* PrivacyInfo.xcprivacy */,
+				CC8710438FCC821B9785B9AC /* Assets.xcassets */,
+				4BFB76C6B871ABFA9FC54B6A /* SinkBridgeScript.js */,
+				E10000080000000000000008 /* AdBlockerScript.js in Resources */,
+				E10000070000000000000007 /* SinkWebApp in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D118909C11CACB7DFA705792 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		19DEBD7C556826355AD3BAB0 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				21FF24E14B6AC3A0506F0135 /* AppCoordinator.swift */,
+				D547EAB5A9BE1229EDE49F61 /* SinkBrowserApp.swift */,
+				754FB042D0F531D7DAD62FCF /* Theme.swift */,
+				35368FEFF6928429C658E86E /* BookmarksStore.swift */,
+				5AE89828A9C99384FBC63D3A /* BrowserWebViewFactory.swift */,
+				033BD5C9DBA33CF46823BDCE /* ContentBlockerManager.swift */,
+				CABFBD044CB1DA33D774A1BC /* DownloadManager.swift */,
+				D0823B2001B33D6F03F8D1E6 /* HTTPSUpgradePolicy.swift */,
+				EA9FC984CFDE6867B06C5F3C /* TabManager.swift */,
+				72FC3D8778DCFEDB55FBBCB0 /* WebViewContainer.swift */,
+				C566E29AFA6B19D3CDE9F79B /* AudioSessionManager.swift */,
+				A5DD22C6B2EFF986C64852E0 /* MediaBackgroundingEngine.swift */,
+				626A6696018C430E6D283241 /* NowPlayingBridge.swift */,
+				9EC8C13E44E2B4143912AB48 /* BookmarkItem.swift */,
+				1442E4691EE58CDAE955B07B /* BrowserSettings.swift */,
+				9FF70C3BF6B2FF51D03CB81E /* BrowserTab.swift */,
+				C4EC3198ACAB145904719ABD /* SinkModels.swift */,
+				7971CB936F094B58232000D1 /* MusicLinkDetector.swift */,
+				0D6FD9E8719FC5477ACD40F2 /* SinkExtensionController.swift */,
+				3A63B582A5ABD7DFC49E63D3 /* SinkExtensionSheetView.swift */,
+				4905F27C7470B1F5B986882F /* SinkImportTabView.swift */,
+				659C023ABAC37CD1F0989892 /* SinkLibraryTabView.swift */,
+				CB3563ABDCD8E722FF130CE8 /* SinkMiniPlayerBar.swift */,
+				0DCD347ABB5E4D83B277F27B /* SinkPlayerTabView.swift */,
+				50412E7960B03B9DA3CEC1BF /* AddressBarView.swift */,
+				44F32F2CF3536261C980EAB8 /* BookmarksHistoryView.swift */,
+				63EA6563DDD90927E60CEC17 /* BrowserRootView.swift */,
+				C3AC275FB26A842B37B9C1AD /* BrowserToolbarView.swift */,
+				E395DC3DF8AD90104761CA47 /* DownloadsView.swift */,
+				8D7FB263B136910A30BCE613 /* FindInPageBar.swift */,
+				557CE4CDEC3630B92EFBE387 /* OnboardingView.swift */,
+				4E1AB78FA6486DC14F64E3B1 /* SecurityPopoverView.swift */,
+				F33B05C32B0FFD8A74213C5D /* SettingsView.swift */,
+				175288D4E7550A28B312BC41 /* ShareSheet.swift */,
+				42DE7390EEB522F36195A9D0 /* StartPageView.swift */,
+				74F9AC01E52F26C7B2ACA3A1 /* TabSwitcherView.swift */,
+				E10000010000000000000001 /* SinkEmbeddedServer.swift in Sources */,
+				E10000020000000000000002 /* SinkImportEngine.swift in Sources */,
+				E10000030000000000000003 /* SinkLyricsService.swift in Sources */,
+				E10000040000000000000004 /* SinkSQLiteStore.swift in Sources */,
+				E10000050000000000000005 /* SinkSourceFetchers.swift in Sources */,
+				E10000060000000000000006 /* SinkURLParser.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		782885C19E577A5716F50E84 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				21F98A67011C52C91061F010 /* HTTPSUpgradePolicyTests.swift */,
+				017CBE16A56EAE1D5F278DA5 /* MusicLinkDetectorTests.swift */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		F589EF3AEE459264908118B5 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3C22F17545C599B466AFFDBF /* SinkBrowser */;
+			targetProxy = EE65A0BA95A95C5C713004F6 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		393195A78D1A00C4A1A3A581 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Debug;
+		};
+		51F2FFCAAA985AA2266B47B0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.9;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		A7D5D50E2CCDA79B7F9F20D9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = SinkBrowser/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = bot.grok.sink.browser;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		63677A37EFA635F211C06BFF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				INFOPLIST_FILE = SinkBrowser/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = bot.grok.sink.browser;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		BD31FF6638D4E40DF0D4DB6D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = bot.grok.sink.browser.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SinkBrowser.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SinkBrowser";
+			};
+			name = Debug;
+		};
+		19139DDDA09B90D8DA8E3C53 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = bot.grok.sink.browser.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SinkBrowser.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SinkBrowser";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AD1FAECF431DB1192FDD043C /* Build configuration list for PBXProject "SinkBrowser" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				393195A78D1A00C4A1A3A581 /* Debug */,
+				51F2FFCAAA985AA2266B47B0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		81F49444CB2F6C145A55E68B /* Build configuration list for PBXNativeTarget "SinkBrowser" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A7D5D50E2CCDA79B7F9F20D9 /* Debug */,
+				63677A37EFA635F211C06BFF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7F2FE68143401B099A9F2E99 /* Build configuration list for PBXNativeTarget "SinkBrowserTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BD31FF6638D4E40DF0D4DB6D /* Debug */,
+				19139DDDA09B90D8DA8E3C53 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = F37737C2BE7F0F803664C4E8 /* Project object */;
+}

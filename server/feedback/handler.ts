@@ -3,10 +3,13 @@ import type { FeedbackConfig } from './config.ts'
 import { launchConfigured } from './config.ts'
 import {
   acquireLock,
+  closeIssueNumbers,
   enqueueFeedback,
   listOpenQueue,
+  LOCK_STALE_MS,
   readLastMerge,
   readLockState,
+  releaseAllLocks,
 } from './githubQueue.ts'
 import { launchFeedbackAgent } from './launch.ts'
 import {
@@ -186,15 +189,20 @@ export async function handleTelegramFeedbackUpdate(
         readLockState(cfg, fetchImpl),
         readLastMerge(cfg, fetchImpl),
       ])
+      const staleMin = Math.round(LOCK_STALE_MS / 60_000)
       const lines = [
         `очередь: ${queue.length}`,
         ...queue.slice(0, 8).map((q) => `• #${q.number} ${q.title}`),
         lock.locked ? 'статус: в работе (lock)' : 'статус: свободно',
+        lock.staleReleased && lock.staleReleased.length
+          ? `снято устаревших lock: ${lock.staleReleased.map((n) => `#${n}`).join(', ')}`
+          : null,
+        `lock старше ${staleMin} мин снимается сам; админ: /unlock`,
         last?.prUrl
           ? `последний merge: ${last.prUrl}${last.mergeSha ? ` (${last.mergeSha.slice(0, 7)})` : ''}`
           : 'последний merge: —',
         launchConfigured(cfg) ? 'запуск агента: настроен' : 'запуск агента: не настроен',
-      ]
+      ].filter(Boolean) as string[]
       await reply(cfg, chatId, lines.join('\n'), threadOpts, fetchImpl)
       return {
         status: 200,
@@ -203,6 +211,7 @@ export async function handleTelegramFeedbackUpdate(
           status: true,
           queue: queue.length,
           locked: lock.locked,
+          staleReleased: lock.staleReleased || [],
         },
       }
     } catch (err) {
@@ -212,10 +221,34 @@ export async function handleTelegramFeedbackUpdate(
     }
   }
 
-  // /go and /revert — admin only (`*` in ADMIN secret is ignored; numeric ids only)
+  // /go, /revert, /unlock — admin only (`*` in ADMIN secret is ignored; numeric ids only)
   if (!isAdminUser(userId, cfg.adminUserIds)) {
     await reply(cfg, chatId, 'Только админ.', threadOpts, fetchImpl)
     return { status: 200, body: { ok: true, denied: true, reason: 'admin' } }
+  }
+
+  if (intent.kind === 'unlock') {
+    try {
+      const locks = await releaseAllLocks(cfg, fetchImpl)
+      // One-shot cleanup of agent test queue/lock leftovers (never touch real #правка).
+      const tests = await closeIssueNumbers(cfg, [25, 26, 27, 28], fetchImpl)
+      const closed = [...new Set([...locks.closed, ...tests.closed])]
+      const failed = [...locks.failed, ...tests.failed]
+      const text =
+        closed.length > 0
+          ? `lock снят: ${closed.map((n) => `#${n}`).join(', ')}`
+          : 'открытых lock не было'
+      const extra = failed.length ? `\nошибки: ${failed.join('; ')}` : ''
+      await reply(cfg, chatId, `${text}${extra}`, threadOpts, fetchImpl)
+      return {
+        status: 200,
+        body: { ok: failed.length === 0, unlocked: true, closed, failed },
+      }
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'unlock error'
+      await reply(cfg, chatId, `ошибка /unlock: ${error}`, threadOpts, fetchImpl)
+      return { status: 200, body: { ok: false, error } }
+    }
   }
 
   if (!launchConfigured(cfg)) {
@@ -245,7 +278,7 @@ export async function handleTelegramFeedbackUpdate(
         await reply(
           cfg,
           chatId,
-          'Уже в работе. Дождись окончания или сними lock.',
+          'Уже в работе. Подожди ~20 мин или /unlock.',
           threadOpts,
           fetchImpl,
         )
@@ -281,7 +314,7 @@ export async function handleTelegramFeedbackUpdate(
       await reply(
         cfg,
         chatId,
-        'Уже в работе. Дождись окончания или сними lock.',
+        'Уже в работе. Подожди ~20 мин или /unlock.',
         threadOpts,
         fetchImpl,
       )

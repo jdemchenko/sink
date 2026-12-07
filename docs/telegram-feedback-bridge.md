@@ -31,6 +31,8 @@ Chat/thread are **not** secrets: defaults `-1005674518406` / topic `2`. Optional
 
 Forum groups: every bot reply includes the incoming `message_thread_id` so acks stay in the topic, not General. Queue issues store `telegram_message_thread_id` for the agent.
 
+Admin `/unlock` closes open `sink-feedback-lock` issues. Locks older than ~20 minutes are closed automatically on `/status` / `/go` (via `FEEDBACK_GITHUB_TOKEN`).
+
 Login keeps using `TELEGRAM_BOT_TOKEN` / `TELEGRAM_BOT_USERNAME` — separate bot recommended for feedback.
 
 ## Hosting

@@ -1,0 +1,40 @@
+# Telegram feedback → code bridge
+
+Queue Telegram `#правка` messages as GitHub issues (`sink-feedback`) with **no LLM**.  
+`/go` from a whitelisted admin launches **one** Cursor Automation (or Cloud Agents API fallback).
+
+Russian design + Ivan setup steps: see the Project doc `telegram-feedback-bridge-ru.md` in the Sink agent store.
+
+## Endpoint
+
+- `POST /api/telegram/feedback` — Telegram webhook
+- `GET /api/telegram/feedback/health` — configured? (no secrets leaked)
+
+Header when `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` is set:  
+`X-Telegram-Bot-Api-Secret-Token: <secret>`
+
+## Env (names only — bind via Cursor Secrets / host UI)
+
+| Name | Required for |
+|---|---|
+| `TELEGRAM_FEEDBACK_BOT_TOKEN` | queue + replies |
+| `TELEGRAM_FEEDBACK_CHAT_ID` | whitelist group |
+| `TELEGRAM_FEEDBACK_ALLOWED_USER_IDS` | `#правка` / `/status` |
+| `TELEGRAM_FEEDBACK_ADMIN_USER_IDS` | `/go` `/revert` |
+| `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` | webhook auth |
+| `FEEDBACK_GITHUB_TOKEN` | create/list issues |
+| `FEEDBACK_CURSOR_AUTOMATION_URL` | `/go` primary |
+| `FEEDBACK_CURSOR_AUTOMATION_AUTH` | Automation `Authorization` |
+| `FEEDBACK_CLOUD_AGENT_API_KEY` | `/go` fallback (not `CURSOR_*`) |
+
+Optional: `FEEDBACK_GITHUB_REPO`, `FEEDBACK_PREFIX` (default `#правка`), `FEEDBACK_QUEUE_LABEL`.
+
+Login keeps using `TELEGRAM_BOT_TOKEN` / `TELEGRAM_BOT_USERNAME` — separate bot recommended for feedback.
+
+## Hosting
+
+Works on current Cursor Apps host (`/api/*` → Express). Netlify PR #13 is optional; after a host move, only `setWebhook` URL host changes.
+
+## Agent prompt
+
+Paste `docs/telegram-feedback-agent-prompt.md` into the Cursor Automation prompt field.

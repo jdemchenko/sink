@@ -28,7 +28,12 @@ export function parseFeedbackMessage(text: string, prefix: string): FeedbackInte
   return { kind: 'ignore' }
 }
 
+/**
+ * User whitelist. `*` means any non-bot sender already in the allowed chat/topic
+ * (chat/thread filters still apply). Numeric ids are exact matches.
+ */
 export function isAllowedUser(userId: number | string, allowed: Set<string>): boolean {
+  if (allowed.has('*')) return true
   return allowed.has(String(userId))
 }
 

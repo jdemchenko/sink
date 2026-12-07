@@ -46,17 +46,27 @@ export function getFeedbackConfig(): FeedbackConfig {
   const cloudAgentApiKey = readEnv('FEEDBACK_CLOUD_AGENT_API_KEY')
   const allowedUserIds = parseIdSet(readEnv('TELEGRAM_FEEDBACK_ALLOWED_USER_IDS'))
   const adminUserIds = parseIdSet(readEnv('TELEGRAM_FEEDBACK_ADMIN_USER_IDS'))
-  // Admins are always allowed to submit #правка too.
-  for (const id of adminUserIds) allowedUserIds.add(id)
+  // Admins are always allowed to submit #правка too (unless allow-list is already `*`).
+  if (!allowedUserIds.has('*')) {
+    for (const id of adminUserIds) allowedUserIds.add(id)
+  }
 
   const enabled = Boolean(botToken && chatId && githubToken && allowedUserIds.size > 0)
+
+  // Never fall back admin → allowed when allowed is `*` (that would make everyone admin).
+  const resolvedAdmins =
+    adminUserIds.size > 0
+      ? adminUserIds
+      : allowedUserIds.has('*')
+        ? new Set<string>()
+        : allowedUserIds
 
   return {
     enabled,
     botToken,
     chatId,
     allowedUserIds,
-    adminUserIds: adminUserIds.size > 0 ? adminUserIds : allowedUserIds,
+    adminUserIds: resolvedAdmins,
     webhookSecret: readEnv('TELEGRAM_FEEDBACK_WEBHOOK_SECRET'),
     githubToken,
     githubRepo: readEnv('FEEDBACK_GITHUB_REPO') || 'jdemchenko/sink',

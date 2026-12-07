@@ -45,6 +45,8 @@ for (const [got, want] of cases) {
 }
 if (!isAllowedUser(42, new Set(['42','7']))) process.exit(2)
 if (isAllowedUser(99, new Set(['42']))) process.exit(3)
+if (!isAllowedUser(999, new Set(['*']))) process.exit(3)
+if (isAllowedUser(1, new Set(['2']))) process.exit(3)
 if (!isAllowedChat(-1001, '-1001')) process.exit(4)
 if (isAllowedChat(-1002, '-1001')) process.exit(5)
 if (!isAllowedThread(2, null)) process.exit(6)
@@ -248,6 +250,94 @@ console.log('handler:ok')
 })().catch((err) => { console.error(err); process.exit(1) })
 `)
   assert.match(out, /handler:ok/)
+}
+
+// --- ALLOWED=* any chat member; /go still admin-only ---
+{
+  const out = runTs(`
+;(async () => {
+process.env.TELEGRAM_FEEDBACK_BOT_TOKEN = 'tok'
+process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-1005674518406'
+process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '*'
+process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
+process.env.TELEGRAM_FEEDBACK_THREAD_ID = '2'
+process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
+process.env.FEEDBACK_CURSOR_AUTOMATION_URL = 'https://example.test/hook'
+delete process.env.FEEDBACK_CLOUD_AGENT_API_KEY
+
+const { getFeedbackConfig } = await import('./server/feedback/config.ts')
+const { handleTelegramFeedbackUpdate } = await import('./server/feedback/handler.ts')
+
+const cfg = getFeedbackConfig()
+if (!cfg.enabled || !cfg.allowedUserIds.has('*')) process.exit(40)
+if (cfg.adminUserIds.has('*') || !cfg.adminUserIds.has('7')) process.exit(41)
+
+const calls = []
+const fetchImpl = async (url, init = {}) => {
+  calls.push({ url: String(url), method: init.method || 'GET', body: init.body })
+  const u = String(url)
+  if (u.includes('/labels/sink-feedback')) {
+    return new Response(JSON.stringify({ name: 'sink-feedback' }), { status: 200 })
+  }
+  if (u.includes('/issues') && (init.method || 'GET') === 'POST') {
+    const parsed = JSON.parse(String(init.body || '{}'))
+    return new Response(JSON.stringify({ number: 50, title: parsed.title, body: parsed.body, html_url: 'https://gh/50', state: 'open' }), { status: 201 })
+  }
+  if (u.includes('/issues') && (init.method || 'GET') === 'GET') {
+    return new Response(JSON.stringify([{ number: 50, title: 'feedback: x', body: 'x', html_url: 'https://gh/50', state: 'open' }]), { status: 200 })
+  }
+  if (u.includes('api.telegram.org') || u.includes('example.test/hook')) {
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }
+  return new Response('nope', { status: 404 })
+}
+
+const member = await handleTelegramFeedbackUpdate(cfg, {
+  message: {
+    message_id: 30,
+    message_thread_id: 2,
+    text: '#правка от участника',
+    chat: { id: -1005674518406, is_forum: true },
+    from: { id: 424242, username: 'friend' },
+  },
+}, fetchImpl)
+if (!member.body.queued) {
+  console.error(member)
+  process.exit(42)
+}
+
+const nonAdminGo = await handleTelegramFeedbackUpdate(cfg, {
+  message: {
+    message_id: 31,
+    message_thread_id: 2,
+    text: '/go',
+    chat: { id: -1005674518406 },
+    from: { id: 424242 },
+  },
+}, fetchImpl)
+if (!nonAdminGo.body.denied || nonAdminGo.body.reason !== 'admin') {
+  console.error(nonAdminGo)
+  process.exit(43)
+}
+
+const adminGo = await handleTelegramFeedbackUpdate(cfg, {
+  message: {
+    message_id: 32,
+    message_thread_id: 2,
+    text: '/go',
+    chat: { id: -1005674518406 },
+    from: { id: 7 },
+  },
+}, fetchImpl)
+if (!adminGo.body.launched) {
+  console.error(adminGo)
+  process.exit(44)
+}
+
+console.log('allow-star:ok')
+})().catch((err) => { console.error(err); process.exit(1) })
+`)
+  assert.match(out, /allow-star:ok/)
 }
 
 // --- health route mounts without secrets ---

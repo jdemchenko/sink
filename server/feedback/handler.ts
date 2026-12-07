@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto'
 import type { FeedbackConfig } from './config.ts'
 import { launchConfigured } from './config.ts'
 import {
@@ -267,11 +268,17 @@ export async function handleTelegramFeedbackUpdate(
   }
 }
 
+/**
+ * Require a configured webhook secret and a matching header (constant-time).
+ * Missing expected secret → false (caller should respond 503).
+ */
 export function verifyWebhookSecret(
   headerValue: string | undefined | null,
   expected: string | null,
 ): boolean {
-  if (!expected) return true
-  if (!headerValue) return false
-  return headerValue === expected
+  if (!expected || !headerValue) return false
+  const a = Buffer.from(headerValue)
+  const b = Buffer.from(expected)
+  if (a.length !== b.length) return false
+  return timingSafeEqual(a, b)
 }

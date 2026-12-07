@@ -51,7 +51,11 @@ export function getFeedbackConfig(): FeedbackConfig {
     for (const id of adminUserIds) allowedUserIds.add(id)
   }
 
-  const enabled = Boolean(botToken && chatId && githubToken && allowedUserIds.size > 0)
+  const webhookSecret = readEnv('TELEGRAM_FEEDBACK_WEBHOOK_SECRET')
+  // Webhook secret is mandatory when the bridge is on — refuse unauthenticated posts.
+  const enabled = Boolean(
+    botToken && chatId && githubToken && allowedUserIds.size > 0 && webhookSecret,
+  )
 
   // Never fall back admin → allowed when allowed is `*` (that would make everyone admin).
   const resolvedAdmins =
@@ -67,7 +71,7 @@ export function getFeedbackConfig(): FeedbackConfig {
     chatId,
     allowedUserIds,
     adminUserIds: resolvedAdmins,
-    webhookSecret: readEnv('TELEGRAM_FEEDBACK_WEBHOOK_SECRET'),
+    webhookSecret,
     githubToken,
     githubRepo: readEnv('FEEDBACK_GITHUB_REPO') || 'jdemchenko/sink',
     feedbackPrefix: (readEnv('FEEDBACK_PREFIX') || '#правка').toLowerCase(),

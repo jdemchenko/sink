@@ -7,6 +7,16 @@ import {
 } from './handler.ts'
 import { allowRequest, clientKey } from '../rateLimit.ts'
 
+function feedbackRateKey(req: Request, update: TelegramUpdate): string {
+  const chatId = update.message?.chat?.id
+  const userId = update.message?.from?.id
+  if (chatId != null && userId != null) {
+    return `tg-feedback:${chatId}:${userId}`
+  }
+  // Fallback: platform-resolved IP (via Express trust proxy), not raw XFF.
+  return `tg-feedback:${clientKey(req)}`
+}
+
 export function mountFeedbackRoutes(app: Express): void {
   app.get('/api/telegram/feedback/health', (_req, res) => {
     const cfg = getFeedbackConfig()
@@ -17,17 +27,20 @@ export function mountFeedbackRoutes(app: Express): void {
       prefix: cfg.feedbackPrefix,
       queueLabel: cfg.queueLabel,
       threadFilter: cfg.threadId,
+      webhookSecretConfigured: Boolean(cfg.webhookSecret),
     })
   })
 
   app.post('/api/telegram/feedback', async (req: Request, res: Response) => {
-    const key = `tg-feedback:${clientKey(req)}`
-    if (!allowRequest(key, 120, 60_000)) {
-      res.status(429).json({ ok: false, error: 'rate limited' })
+    const cfg = getFeedbackConfig()
+    if (!cfg.webhookSecret) {
+      res.status(503).json({
+        ok: false,
+        error: 'Telegram feedback webhook secret is not configured',
+      })
       return
     }
 
-    const cfg = getFeedbackConfig()
     const secretHeader = req.header('x-telegram-bot-api-secret-token')
     if (!verifyWebhookSecret(secretHeader, cfg.webhookSecret)) {
       res.status(401).json({ ok: false, error: 'unauthorized' })
@@ -35,6 +48,12 @@ export function mountFeedbackRoutes(app: Express): void {
     }
 
     const update = (req.body || {}) as TelegramUpdate
+    const key = feedbackRateKey(req, update)
+    if (!allowRequest(key, 120, 60_000)) {
+      res.status(429).json({ ok: false, error: 'rate limited' })
+      return
+    }
+
     const result = await handleTelegramFeedbackUpdate(cfg, update)
     res.status(result.status).json(result.body)
   })

@@ -298,6 +298,11 @@ final class AppCoordinator: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 let hasActiveMedia = self.isAnyMediaActivelyPlaying
+                // Pin Sink metadata onto MPNowPlayingInfoCenter before WebKit GPU detaches so
+                // Lock Screen never briefly shows an empty / foreign Now Playing (issue #37).
+                if self.sinkExtension.hasActiveTrack {
+                    self.sinkExtension.syncNativeNowPlaying(force: true)
+                }
                 self.nowPlayingBridge.reassertNowPlayingOwnershipForBackground(
                     isAnyMediaPlaying: hasActiveMedia,
                     isSinkQueueActive: self.sinkExtension.hasActiveTrack
@@ -315,6 +320,9 @@ final class AppCoordinator: ObservableObject {
                 guard let self else { return }
                 let hasActiveMedia = self.isAnyMediaActivelyPlaying
                 self.sinkExtension.handleAppDidEnterBackgroundForImport()
+                if self.sinkExtension.hasActiveTrack {
+                    self.sinkExtension.syncNativeNowPlaying(force: true)
+                }
                 self.nowPlayingBridge.reassertNowPlayingOwnershipForBackground(
                     isAnyMediaPlaying: hasActiveMedia,
                     isSinkQueueActive: self.sinkExtension.hasActiveTrack
@@ -331,6 +339,9 @@ final class AppCoordinator: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 let hasActiveMedia = self.isAnyMediaActivelyPlaying
+                if self.sinkExtension.hasActiveTrack {
+                    self.sinkExtension.syncNativeNowPlaying(force: true)
+                }
                 self.nowPlayingBridge.reassertNowPlayingOwnershipForBackground(
                     isAnyMediaPlaying: hasActiveMedia,
                     isSinkQueueActive: self.sinkExtension.hasActiveTrack

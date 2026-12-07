@@ -24,11 +24,11 @@ merged_at: <ISO-8601>
 ```
 
 - Close `sink-feedback-lock` when finished (success or stop).
-- Telegram replies (secret `TELEGRAM_FEEDBACK_BOT_TOKEN`, chat `TELEGRAM_FEEDBACK_CHAT_ID`):
+- Telegram replies (secret `TELEGRAM_FEEDBACK_BOT_TOKEN`; chat id usually `-1005674518406`):
   - `reply_to_message_id` = `telegram_message_id`
   - if `telegram_message_thread_id` is non-empty, also set `message_thread_id` to that value (forum topic — otherwise the reply lands in **General**)
   - short RU — «взято в работу», PR link, «смержено», or errors
-- On conflict / ambiguity / failing checks: **do not merge**; reply in Telegram (same topic) asking Ivan; leave those issues open; close the lock; stop. Next `/go` continues.
+- On conflict / ambiguity / failing checks: **do not merge**; reply in Telegram **in the same topic** asking what to clarify; leave those queue issues open; close the lock; stop. Ivan answers in the topic; an admin runs `/go` again — re-read open issues + recent topic context, then continue.
 
 ## Revert mode (`/revert`)
 

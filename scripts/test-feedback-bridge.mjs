@@ -26,7 +26,7 @@ function runTs(code) {
 // --- parse ---
 {
   const out = runTs(`
-import { parseFeedbackMessage, isAllowedUser, isAllowedChat, isAllowedThread, idHint } from './server/feedback/parse.ts'
+import { parseFeedbackMessage, isAllowedUser, isAdminUser, isAllowedChat, isAllowedThread, idHint } from './server/feedback/parse.ts'
 const cases = [
   [parseFeedbackMessage('#правка починить seek', '#правка'), { kind: 'enqueue', text: 'починить seek' }],
   [parseFeedbackMessage('#Правка: кнопка', '#правка'), { kind: 'enqueue', text: 'кнопка' }],
@@ -47,6 +47,9 @@ if (!isAllowedUser(42, new Set(['42','7']))) process.exit(2)
 if (isAllowedUser(99, new Set(['42']))) process.exit(3)
 if (!isAllowedUser(999, new Set(['*']))) process.exit(3)
 if (isAllowedUser(1, new Set(['2']))) process.exit(3)
+if (isAdminUser(1, new Set(['*']))) process.exit(3)
+if (!isAdminUser(7, new Set(['7']))) process.exit(3)
+if (isAdminUser(99, new Set(['7']))) process.exit(3)
 if (!isAllowedChat(-1001, '-1001')) process.exit(4)
 if (isAllowedChat(-1002, '-1001')) process.exit(5)
 if (!isAllowedChat(-1005674518406, ' "-1005674518406" ')) process.exit(4)
@@ -282,7 +285,7 @@ console.log('handler:ok')
 ;(async () => {
 process.env.TELEGRAM_FEEDBACK_BOT_TOKEN = 'tok'
 process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '*'
-process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
+process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '*'  // must NOT grant /go to everyone
 delete process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2
 delete process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2
 process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
@@ -293,8 +296,14 @@ delete process.env.FEEDBACK_CLOUD_AGENT_API_KEY
 const { getFeedbackConfig } = await import('./server/feedback/config.ts')
 const { handleTelegramFeedbackUpdate } = await import('./server/feedback/handler.ts')
 
+const cfgStarAdmin = getFeedbackConfig()
+if (!cfgStarAdmin.enabled || !cfgStarAdmin.allowedUserIds.has('*')) process.exit(40)
+if (cfgStarAdmin.adminUserIds.has('*')) process.exit(40)
+// ADMIN=* falls back to default Ivan id
+if (!cfgStarAdmin.adminUserIds.has('122525134')) process.exit(41)
+
+process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
 const cfg = getFeedbackConfig()
-if (!cfg.enabled || !cfg.allowedUserIds.has('*')) process.exit(40)
 if (cfg.adminUserIds.has('*') || !cfg.adminUserIds.has('7')) process.exit(41)
 
 const calls = []

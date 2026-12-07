@@ -10,6 +10,7 @@ import {
 } from './githubQueue.ts'
 import { launchFeedbackAgent } from './launch.ts'
 import {
+  isAdminUser,
   isAllowedChat,
   isAllowedThread,
   isAllowedUser,
@@ -211,8 +212,8 @@ export async function handleTelegramFeedbackUpdate(
     }
   }
 
-  // /go and /revert — admin only
-  if (!isAllowedUser(userId, cfg.adminUserIds)) {
+  // /go and /revert — admin only (`*` in ADMIN secret is ignored; numeric ids only)
+  if (!isAdminUser(userId, cfg.adminUserIds)) {
     await reply(cfg, chatId, 'Только админ.', threadOpts, fetchImpl)
     return { status: 200, body: { ok: true, denied: true, reason: 'admin' } }
   }

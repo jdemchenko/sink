@@ -187,7 +187,9 @@ async function findIssueByTitle(
     html_url: string
     pull_request?: unknown
   }>
-  const hit = data.find((i) => !i.pull_request && i.title === title)
+  const issues = data.filter((i) => !i.pull_request && i.title === title)
+  // Prefer an open issue so a closed lock cannot hide a live lock (or race-create a second).
+  const hit = issues.find((i) => i.state === 'open') || issues[0]
   return hit
     ? { number: hit.number, body: hit.body || '', state: hit.state, html_url: hit.html_url }
     : null

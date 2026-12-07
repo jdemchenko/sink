@@ -37,9 +37,29 @@ export function isAllowedUser(userId: number | string, allowed: Set<string>): bo
   return allowed.has(String(userId))
 }
 
+/** Strip quotes/whitespace so Cursor secret paste quirks still match Telegram ids. */
+export function sanitizeTelegramId(value: number | string | null | undefined): string | null {
+  if (value == null) return null
+  let s = String(value).trim()
+  if (
+    (s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith("'") && s.endsWith("'"))
+  ) {
+    s = s.slice(1, -1).trim()
+  }
+  return s || null
+}
+
 export function isAllowedChat(chatId: number | string, expected: string | null): boolean {
-  if (!expected) return false
-  return String(chatId) === String(expected)
+  const want = sanitizeTelegramId(expected)
+  const got = sanitizeTelegramId(chatId)
+  if (!want || !got) return false
+  if (got === want) return true
+  try {
+    return BigInt(got) === BigInt(want)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -50,7 +70,34 @@ export function isAllowedThread(
   messageThreadId: number | string | undefined | null,
   expectedThreadId: string | null,
 ): boolean {
-  if (!expectedThreadId) return true
-  if (messageThreadId == null || messageThreadId === '') return false
-  return String(messageThreadId) === String(expectedThreadId)
+  const want = sanitizeTelegramId(expectedThreadId)
+  if (!want) return true
+  const got = sanitizeTelegramId(messageThreadId)
+  if (!got) return false
+  if (got === want) return true
+  try {
+    return BigInt(got) === BigInt(want)
+  } catch {
+    return false
+  }
+}
+
+/** Safe health hint — never the full chat/thread id. */
+export function idHint(value: string | null): {
+  configured: boolean
+  length: number
+  suffix: string | null
+  looksLikeGroup: boolean
+} {
+  const cleaned = sanitizeTelegramId(value)
+  if (!cleaned) {
+    return { configured: false, length: 0, suffix: null, looksLikeGroup: false }
+  }
+  const digits = cleaned.replace(/^-/, '')
+  return {
+    configured: true,
+    length: cleaned.length,
+    suffix: digits.length >= 4 ? digits.slice(-4) : digits,
+    looksLikeGroup: cleaned.startsWith('-100'),
+  }
 }

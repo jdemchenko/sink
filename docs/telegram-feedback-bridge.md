@@ -19,8 +19,8 @@ Header when `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` is set:
 |---|---|
 | `TELEGRAM_FEEDBACK_BOT_TOKEN` | queue + replies |
 | `TELEGRAM_FEEDBACK_CHAT_ID` | whitelist group |
-| `TELEGRAM_FEEDBACK_ALLOWED_USER_IDS` | `#правка` / `/status` |
-| `TELEGRAM_FEEDBACK_ADMIN_USER_IDS` | `/go` `/revert` |
+| `TELEGRAM_FEEDBACK_ALLOWED_USER_IDS` | `#правка` / `/status` — comma ids, or `*` = any non-bot member of the allowed chat/topic |
+| `TELEGRAM_FEEDBACK_ADMIN_USER_IDS` | `/go` `/revert` only (required when allowed is `*`) |
 | `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` | webhook auth |
 | `FEEDBACK_GITHUB_TOKEN` | create/list issues |
 | `FEEDBACK_CURSOR_AUTOMATION_URL` | `/go` primary |

@@ -33,6 +33,12 @@ GitHub Action `feedback-edit-report` picks that up (OWNER/MEMBER/COLLABORATOR on
 
 No bot token on the coordinator — the Action uses repo Actions secrets.
 
+If commenting on the PR is awkward, dispatch the same workflow:
+
+```bash
+gh workflow run feedback-edit-report.yml -f text='починили seek'
+```
+
 Manual/script path (secrets already in env):
 
 ```bash

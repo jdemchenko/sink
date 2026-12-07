@@ -20,6 +20,12 @@ Russian design + Ivan setup steps: see the Project doc `telegram-feedback-bridge
 короткий отчёт о правках, лёгкий тон
 ```
 
+   Or dispatch without a PR comment:
+
+```bash
+gh workflow run feedback-edit-report.yml -f text='короткий отчёт о правках, лёгкий тон'
+```
+
 2. Workflow `.github/workflows/feedback-edit-report.yml` publishes to topic `2`, preferring `editMessageText` on the sticky status message. `message_id` is stored on meta-issue `sink-feedback-status` (same pattern as the lock).
 
 3. Ivan one-time: add Actions secret `TELEGRAM_FEEDBACK_BOT_TOKEN` (or reuse `TELEGRAM_BOT_TOKEN` if that bot is in the group). Never paste token values in chat. Optional: `FEEDBACK_GITHUB_TOKEN` for the status issue; otherwise the workflow uses `GITHUB_TOKEN`.

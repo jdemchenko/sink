@@ -1,11 +1,25 @@
-# Coordinator/workers comment `/report …` on draft inbox PR #32.
-# This workflow turns that into a sticky Telegram status message in topic 2
-# (editMessageText when possible; otherwise sendMessage + store message_id).
+# Coordinator/workers send a short edit report to Telegram topic 2.
+#
+# Trigger A — comment on draft inbox PR #32:
+#   /report
+#   короткий текст правок
+#
+# Trigger B — workflow_dispatch (no PR comment permission needed):
+#   gh workflow run feedback-edit-report.yml -f text='починили seek'
+#
+# Prefers editMessageText on a sticky status message; otherwise sendMessage
+# and stores message_id on issue sink-feedback-status.
 name: feedback-edit-report
 
 on:
   issue_comment:
     types: [created]
+  workflow_dispatch:
+    inputs:
+      text:
+        description: Report body (without /report prefix)
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -15,10 +29,13 @@ permissions:
 jobs:
   publish:
     if: >
-      github.event.issue.number == 32 &&
-      github.event.issue.pull_request &&
-      startsWith(github.event.comment.body, '/report') &&
-      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.issue.number == 32 &&
+        github.event.issue.pull_request &&
+        startsWith(github.event.comment.body, '/report') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      )
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -35,7 +52,9 @@ jobs:
 
       - name: Publish sticky Telegram report
         env:
+          EVENT_NAME: ${{ github.event_name }}
           COMMENT_BODY: ${{ github.event.comment.body }}
+          DISPATCH_TEXT: ${{ github.event.inputs.text }}
           # Prefer dedicated feedback bot; script falls back to TELEGRAM_BOT_TOKEN.
           TELEGRAM_FEEDBACK_BOT_TOKEN: ${{ secrets.TELEGRAM_FEEDBACK_BOT_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -49,4 +68,8 @@ jobs:
             echo "Add it in GitHub → Settings → Secrets and variables → Actions — do not paste the value in chat."
             exit 1
           fi
-          npx tsx scripts/publish-feedback-report.ts --comment "$COMMENT_BODY"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            npx tsx scripts/publish-feedback-report.ts --text "$DISPATCH_TEXT"
+          else
+            npx tsx scripts/publish-feedback-report.ts --comment "$COMMENT_BODY"
+          fi

@@ -24,7 +24,13 @@ export function mountFeedbackRoutes(app: Express): void {
     res.json({
       ok: true,
       enabled: cfg.enabled,
-      launchConfigured: Boolean(cfg.automationUrl || cfg.cloudAgentApiKey),
+      launchConfigured: Boolean(
+        cfg.launchTarget === 'inbox'
+          ? cfg.githubToken && cfg.inboxPrNumber
+          : cfg.automationUrl || cfg.cloudAgentApiKey,
+      ),
+      launchTarget: cfg.launchTarget,
+      inboxPr: cfg.inboxPrNumber,
       prefix: cfg.feedbackPrefix,
       queueLabel: cfg.queueLabel,
       threadFilter: cfg.threadId,

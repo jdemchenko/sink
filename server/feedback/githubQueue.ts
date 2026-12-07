@@ -329,7 +329,7 @@ export async function acquireLock(
   cfg: FeedbackConfig,
   detail: string,
   fetchImpl: FetchLike = fetch,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<{ ok: true; issueNumber: number } | { ok: false; reason: string }> {
   if (!cfg.githubToken) return { ok: false, reason: 'no github token' }
   await releaseStaleLocks(cfg, fetchImpl)
   const existing = await findIssueByTitle(cfg, cfg.lockIssueTitle, fetchImpl)
@@ -348,7 +348,7 @@ export async function acquireLock(
       body: JSON.stringify({ state: 'open', body }),
     })
     if (!res.ok) return { ok: false, reason: `reopen lock failed HTTP ${res.status}` }
-    return { ok: true }
+    return { ok: true, issueNumber: existing.number }
   }
   const res = await fetchImpl(`${apiBase(cfg.githubRepo)}/issues`, {
     method: 'POST',
@@ -360,7 +360,9 @@ export async function acquireLock(
     }),
   })
   if (!res.ok) return { ok: false, reason: `create lock failed HTTP ${res.status}` }
-  return { ok: true }
+  const created = (await res.json().catch(() => ({}))) as { number?: number }
+  if (!created.number) return { ok: false, reason: 'create lock missing number' }
+  return { ok: true, issueNumber: created.number }
 }
 
 export function parseLastMergeBody(body: string): LastMergeRecord {

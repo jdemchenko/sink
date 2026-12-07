@@ -23,14 +23,21 @@ jobs:
       contents: read
     steps:
       - uses: actions/github-script@v7
-        env:
-          CLOSE_NUMBERS: ${{ github.event.inputs.numbers || '37,38' }}
-          CLOSE_COMMENT: ${{ github.event.inputs.comment || 'исправлено в main, PR #41 / #43 (Lock Screen); #30 уже закрыт (PR #34)' }}
         with:
           script: |
-            const raw = process.env.CLOSE_NUMBERS || ''
-            const comment = process.env.CLOSE_COMMENT || 'исправлено в main'
-            const nums = raw.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean).map(Number).filter((n) => Number.isFinite(n) && n > 0)
+            const isDispatch = context.eventName === 'workflow_dispatch'
+            const inputs = (context.payload && context.payload.inputs) || {}
+            const raw = isDispatch ? String(inputs.numbers || '') : '37,38'
+            const comment = isDispatch
+              ? String(inputs.comment || 'исправлено в main')
+              : 'исправлено в main, PR #41 / #43 (Lock Screen); #30 уже закрыт (PR #34)'
+            const nums = raw
+              .split(/[\s,;]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .map(Number)
+              .filter((n) => Number.isFinite(n) && n > 0)
+            core.info(`closing: ${nums.join(', ')}`)
             for (const issue_number of nums) {
               try {
                 await github.rest.issues.createComment({
@@ -55,7 +62,6 @@ jobs:
               }
             }
 
-            // Seed / refresh sink-feedback-last-merge (latest feedback-related merge).
             const title = 'sink-feedback-last-merge'
             const body = [
               '<!-- sink-feedback-last-merge -->',
@@ -64,13 +70,13 @@ jobs:
               'merge_sha: bd3631695d5f8ce52744cd690983e19eaf387cc3',
               'merged_at: 2026-12-07T15:21:31Z',
             ].join('\n')
-            const issues = await github.rest.issues.listForRepo({
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               state: 'all',
-              per_page: 50,
+              per_page: 100,
             })
-            const existing = issues.data.find((i) => !i.pull_request && i.title === title)
+            const existing = issues.find((i) => !i.pull_request && i.title === title)
             if (existing) {
               await github.rest.issues.update({
                 owner: context.repo.owner,

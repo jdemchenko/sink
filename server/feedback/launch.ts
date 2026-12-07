@@ -95,9 +95,13 @@ async function postInboxComment(
   )
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
+    const hint =
+      res.status === 403
+        ? ' — у FEEDBACK_GITHUB_TOKEN нет Pull requests: Read and write (GitHub → Settings → Fine-grained tokens → этот токен → Repository permissions → Pull requests → Read and write → Save)'
+        : ''
     return {
       ok: false,
-      error: `Inbox PR comment HTTP ${res.status}: ${detail.slice(0, 180)}`,
+      error: `Inbox PR comment HTTP ${res.status}: ${detail.slice(0, 120)}${hint}`,
     }
   }
   return {

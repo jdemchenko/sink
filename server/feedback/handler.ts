@@ -231,8 +231,12 @@ export async function handleTelegramFeedbackUpdate(
   if (intent.kind === 'unlock') {
     try {
       const locks = await releaseAllLocks(cfg, fetchImpl)
-      // One-shot cleanup of agent test queue/lock leftovers (never touch real #правка).
-      const tests = await closeIssueNumbers(cfg, [25, 26, 27, 28], fetchImpl)
+      // One-shot cleanup of agent test / resolved queue leftovers.
+      const tests = await closeIssueNumbers(
+        cfg,
+        [25, 26, 27, 28, 30, 36],
+        fetchImpl,
+      )
       const closed = [...new Set([...locks.closed, ...tests.closed])]
       const failed = [...locks.failed, ...tests.failed]
       const text =

@@ -1441,14 +1441,24 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 // clobber an active optimistic play/skip tap before queued commands commit.
                 let isPreReadyClobber = (parsed.appReady != true && (self.player.isPlaying || self.player.currentTrackId != nil))
                 let trackMismatch = self.optimisticExpectedTrackId != nil && p.currentTrackId != self.optimisticExpectedTrackId
-                let playMismatch = p.isPlaying != self.player.isPlaying
+                // Issue #37: while locked/backgrounded, WebKit may briefly pause the YouTube
+                // <video> and the SPA emits isPlaying=false. Accepting that would rewrite
+                // MPNowPlayingInfoCenter to rate 0 / lose ownership so Lock Screen controls
+                // disappear even though MediaBackgroundingScript is still recovering audio.
+                // Only honor an explicit native pause() (player already false) or foreground.
+                var incoming = p
+                let appInBackground = UIApplication.shared.applicationState != .active
+                if appInBackground && self.player.isPlaying && !incoming.isPlaying {
+                    incoming.isPlaying = true
+                }
+                let playMismatch = incoming.isPlaying != self.player.isPlaying
                 let isGuardActive = Date() < self.optimisticPlayerGuardUntil && (playMismatch || trackMismatch)
                 if !hadPendingBeforeFlush && !isPreReadyClobber && !isGuardActive {
                     // Never wipe a cached native currentTrackId with a blank pre-hydration SPA player
-                    if p.currentTrackId != nil || self.player.currentTrackId == nil || !self.player.isPlaying {
-                        self.player = p
-                        if p.currentTrackId != nil {
-                            self.persistCachedPlayerSnapshot(p)
+                    if incoming.currentTrackId != nil || self.player.currentTrackId == nil || !self.player.isPlaying {
+                        self.player = incoming
+                        if incoming.currentTrackId != nil {
+                            self.persistCachedPlayerSnapshot(incoming)
                         }
                     }
                     if !trackMismatch && !playMismatch {
@@ -1459,7 +1469,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 if self.player.isPlaying, let wv = self.sinkWebView {
                     self.nowPlayingBridge.activeWebView = wv
                 }
-                self.syncNativeNowPlaying()
+                self.syncNativeNowPlaying(force: appInBackground && self.player.isPlaying)
             }
         }
     }

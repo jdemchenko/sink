@@ -328,7 +328,10 @@ final class NowPlayingBridge: NSObject, ObservableObject, WKScriptMessageHandler
         }
 
         if isAnyMediaPlaying || isSinkQueueActive {
-            scheduleOwnershipReasserts(delaysMs: [350, 1200, 2600])
+            // Issue #37: WebKit / mediaremoted can clear or steal Now Playing well after the
+            // initial lock wave (GPU detach, iframe reload). Keep winning last-write for longer
+            // while Sink still owns a queue — metadata + remote commands only, no silent PCM.
+            scheduleOwnershipReasserts(delaysMs: [200, 600, 1400, 2800, 5200, 9000, 16000])
         }
     }
 

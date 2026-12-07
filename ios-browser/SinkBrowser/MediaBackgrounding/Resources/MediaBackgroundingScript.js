@@ -61,6 +61,13 @@
   let audioInterruptionActive = false;
   let lastUserGestureTs = 0;
   let explicitUserPauseUntil = 0;
+  // Sticky Lock Screen / Control Center / Sink UI pause. The short
+  // `explicitUserPauseUntil` window alone is not enough: native resume nudges
+  // keep firing for several seconds after lock, and a YouTube C++ pause (from
+  // IFrame pauseVideo) never hits HTMLMediaElement.prototype.pause — so without
+  // a sticky flag the background guard treats the pause as WebKit auto-pause and
+  // resumes ~1s later (issue #38).
+  let userRequestedPause = false;
   let backgroundWatchdogId = null;
   let consecutiveWatchdogFails = 0;
   const trackedAudioContexts = new Set();
@@ -248,7 +255,22 @@
   }
 
   function isExplicitUserPauseActive() {
-    return Date.now() < explicitUserPauseUntil;
+    return userRequestedPause || Date.now() < explicitUserPauseUntil;
+  }
+
+  function applyExplicitUserPause() {
+    userRequestedPause = true;
+    // Keep the timed window long enough to cover MediaBackgroundingEngine's
+    // post-lock resume nudge chain ([60..4500]ms + protected-data wave).
+    explicitUserPauseUntil = Date.now() + 30000;
+    isLockBackgroundActive = false;
+    lastTrackSwitchTs = 0;
+    stopBackgroundWatchdog();
+  }
+
+  function clearExplicitUserPause() {
+    userRequestedPause = false;
+    explicitUserPauseUntil = 0;
   }
 
   function isInTrackSwitchWindow() {
@@ -784,6 +806,7 @@
   }
 
   function armTrackSwitchPlayback() {
+    clearExplicitUserPause();
     lastTrackSwitchTs = Date.now();
     lastNativeGuardTs = Date.now();
     const mediaElements = Array.from(document.querySelectorAll('video, audio'));
@@ -971,7 +994,7 @@
   function handleMediaSessionPlay(details) {
     if (isDuplicateRemoteCommand('play')) return;
     markRemoteCommandHandledLocal('play', true);
-    explicitUserPauseUntil = 0;
+    clearExplicitUserPause();
     const media = findPrimaryMediaElement();
     if (media) {
       cancelElementResumeRetries(media);
@@ -1000,12 +1023,20 @@
   }
 
   function handleMediaSessionPause(details) {
-    if (isDuplicateRemoteCommand('pause')) return;
+    // Even if native MPRemoteCommandCenter already claimed this pause (dedup),
+    // still sticky-mark user pause so later resumeAfterBackground nudges obey it.
+    if (isDuplicateRemoteCommand('pause')) {
+      applyExplicitUserPause();
+      const allDup = Array.from(document.querySelectorAll('video, audio'));
+      for (const el of allDup) {
+        cancelElementResumeRetries(el);
+        userHitPause.set(el, true);
+        wasPlaying.set(el, false);
+      }
+      return;
+    }
     markRemoteCommandHandledLocal('pause', true);
-    explicitUserPauseUntil = Date.now() + 2000;
-    isLockBackgroundActive = false;
-    lastTrackSwitchTs = 0;
-    stopBackgroundWatchdog();
+    applyExplicitUserPause();
     const all = Array.from(document.querySelectorAll('video, audio'));
     for (const el of all) {
       cancelElementResumeRetries(el);
@@ -1189,7 +1220,7 @@
   const originalPause = HTMLMediaElement.prototype.pause;
 
   HTMLMediaElement.prototype.play = function sinkWrappedPlay() {
-    explicitUserPauseUntil = 0;
+    clearExplicitUserPause();
     cancelElementResumeRetries(this);
     userHitPause.set(this, false);
     wasPlaying.set(this, true);
@@ -1666,10 +1697,7 @@
     }
 
     if (cmd === 'markUserPause') {
-      explicitUserPauseUntil = Date.now() + 2000;
-      isLockBackgroundActive = false;
-      lastTrackSwitchTs = 0;
-      stopBackgroundWatchdog();
+      applyExplicitUserPause();
       for (const el of mediaElements) {
         cancelElementResumeRetries(el);
         userHitPause.set(el, true);
@@ -1683,7 +1711,7 @@
       if (window !== window.top && isYouTubeHost()) {
         isSinkHostedYouTubeEmbed = true;
       }
-      explicitUserPauseUntil = 0;
+      clearExplicitUserPause();
       armTrackSwitchPlayback();
       enforceTrackSwitchMediaSession();
       broadcastToChildFrames('armTrackSwitchPlayback');
@@ -1706,7 +1734,7 @@
     }
 
     if (cmd === 'kickIframePlay') {
-      explicitUserPauseUntil = 0;
+      clearExplicitUserPause();
       armTrackSwitchPlayback();
       enforceTrackSwitchMediaSession();
       if (window !== window.top && isYouTubeHost()) {
@@ -1739,7 +1767,7 @@
     if (cmd === 'remoteTrackSwitch' && payload && (payload.direction === 'next' || payload.direction === 'prev')) {
       if (isDuplicateRemoteCommand(payload.direction)) return;
       markRemoteCommandHandledLocal(payload.direction);
-      explicitUserPauseUntil = 0;
+      clearExplicitUserPause();
       armTrackSwitchPlayback();
       tryTriggerTrackSwitchInCurrentDocument(payload.direction);
       broadcastToChildFrames('armTrackSwitchPlayback');
@@ -1763,7 +1791,7 @@
     }
 
     if (cmd === 'remotePlay') {
-      explicitUserPauseUntil = 0;
+      clearExplicitUserPause();
       if (window.__sinkExtension && typeof window.__sinkExtension.play === 'function') {
         window.__sinkExtension.play();
       }
@@ -1771,10 +1799,12 @@
     }
 
     if (cmd === 'remotePause') {
-      explicitUserPauseUntil = Date.now() + 2000;
-      isLockBackgroundActive = false;
-      lastTrackSwitchTs = 0;
-      stopBackgroundWatchdog();
+      applyExplicitUserPause();
+      for (const el of mediaElements) {
+        cancelElementResumeRetries(el);
+        userHitPause.set(el, true);
+        wasPlaying.set(el, false);
+      }
       if (window.__sinkExtension && typeof window.__sinkExtension.pause === 'function') {
         window.__sinkExtension.pause();
       }
@@ -1802,10 +1832,7 @@
     }
 
     if (cmd === 'userPause') {
-      explicitUserPauseUntil = Date.now() + 2000;
-      isLockBackgroundActive = false;
-      lastTrackSwitchTs = 0;
-      stopBackgroundWatchdog();
+      applyExplicitUserPause();
       for (const el of mediaElements) {
         cancelElementResumeRetries(el);
         userHitPause.set(el, true);
@@ -1820,7 +1847,7 @@
     }
 
     if (cmd === 'userPlay') {
-      explicitUserPauseUntil = 0;
+      clearExplicitUserPause();
       const target = findPrimaryMediaElement();
       if (target) {
         cancelElementResumeRetries(target);

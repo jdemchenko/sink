@@ -401,6 +401,11 @@ final class AppCoordinator: ObservableObject {
                 AudioSessionManager.shared.ensurePlaybackCategoryActiveForBackground()
             }
         }
+        // Issue #38: drop any still-pending lock-transition resume nudges as soon as the user
+        // pauses from Lock Screen / Control Center / AirPods.
+        if command == "pause" || command == "toggle" {
+            mediaEngine.cancelResumeNudgesForUserPause()
+        }
 
         // 1. If Sink is actively playing, always route remote controls to Sink.
         let sinkActive = sinkExtension.player.isPlaying || sinkExtension.isPlayingViaYouTubeAccount

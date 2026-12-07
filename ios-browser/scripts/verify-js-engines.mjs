@@ -355,6 +355,17 @@ try {
     window.__sinkBrowserMediaGuard.resumeAfterBackground()
     const playAfterBgFollowingLockScreenPause = window.__playCalls // must stay 3
 
+    // (e) Issue #38: sticky user pause must survive the full post-lock resume nudge chain
+    // (native schedules resumeAfterBackground for several seconds after lock).
+    for (let i = 0; i < 6; i++) {
+      window.__sinkBrowserMediaGuard.resumeAfterBackground()
+    }
+    // Simulate a YouTube C++ pause event (no HTMLMediaElement.prototype.pause call) while sticky-paused.
+    Object.defineProperty(v, 'paused', { configurable: true, get: () => true })
+    v.dispatchEvent(new Event('pause'))
+    const playAfterStickyCppPause = window.__playCalls
+    const stickyPauseStillActive = window.__sinkBrowserMediaGuard.isExplicitUserPause()
+
     return {
       playBeforePrepare,
       playAfterEarlyRaceRecovery,
@@ -364,6 +375,8 @@ try {
       lockScreenPauseWorked:
         nativePausesAfterLockScreenPause > nativePausesBefore && pausedAfterLockScreenPause === true,
       playAfterBgFollowingLockScreenPause,
+      playAfterStickyCppPause,
+      stickyPauseStillActive,
     }
   })
   assert.equal(lockCheck.playBeforePrepare, 1)
@@ -373,6 +386,8 @@ try {
   assert.equal(lockCheck.spuriousJsPauseBlocked, true, 'Spurious JS .pause() during lock must be blocked')
   assert.equal(lockCheck.lockScreenPauseWorked, true, 'Lock Screen MediaSession pause must pause immediately')
   assert.equal(lockCheck.playAfterBgFollowingLockScreenPause, 3, 'Background guard must respect Lock Screen pause')
+  assert.equal(lockCheck.stickyPauseStillActive, true, 'Sticky Lock Screen pause must remain active across resume nudges (#38)')
+  assert.equal(lockCheck.playAfterStickyCppPause, 3, 'YouTube C++ pause while sticky-paused must NOT auto-resume (#38)')
 
   // 5c. iOS WebKit Lock Screen timeline scrubbing (setPositionState strictness + seekto)
   const pageScrub = await context.newPage()

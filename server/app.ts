@@ -5,6 +5,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getAuthConfig } from './config.ts'
 import { getImportJob, startImport, stepImport } from './importService.ts'
+import { LyricsUpstreamError, lookupLyrics } from './lyrics.ts'
 import { parseSourceUrl, resolveSourceUrl } from './parseUrl.ts'
 import { allowRequest, clientKey } from './rateLimit.ts'
 import {
@@ -22,6 +23,7 @@ import {
   saveLibrary,
   upsertUser,
 } from './userStore.ts'
+import { mountFeedbackRoutes } from './feedback/router.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const rootDir = path.resolve(__dirname, '..')
@@ -61,6 +63,8 @@ export function createApp() {
       sessionReady: cfg.sessionReady,
     })
   })
+
+  mountFeedbackRoutes(app)
 
   app.get('/api/auth/config', (_req, res) => {
     const cfg = getAuthConfig()
@@ -164,7 +168,7 @@ export function createApp() {
 
   app.post('/api/import/validate', async (req, res) => {
     const key = `validate:${clientKey(req)}`
-    if (!allowRequest(key, 60, 60_000)) {
+    if (!allowRequest(key, 20, 60_000)) {
       res.status(429).json({ ok: false, error: 'Слишком много запросов. Подожди минуту.' })
       return
     }
@@ -183,7 +187,7 @@ export function createApp() {
   app.post('/api/import/url', async (req, res) => {
     const key = `import:${clientKey(req)}`
     // Public import is intentional (guest OK) but must not be unbounded.
-    if (!allowRequest(key, 12, 60_000)) {
+    if (!allowRequest(key, 6, 60_000)) {
       res.status(429).json({
         ok: false,
         error: 'Слишком много импортов. Подожди минуту и попробуй снова.',
@@ -250,6 +254,39 @@ export function createApp() {
         ok: false,
         error: err instanceof Error ? err.message : 'Ошибка шага импорта',
       })
+    }
+  })
+
+  app.get('/api/lyrics', async (req, res) => {
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true'
+    const key = refresh ? `lyrics-refresh:${clientKey(req)}` : `lyrics:${clientKey(req)}`
+    const limit = refresh ? 8 : 30
+    if (!allowRequest(key, limit, 60_000)) {
+      res.status(429).json({ ok: false, error: 'Слишком много запросов к словам. Подожди минуту.' })
+      return
+    }
+
+    const title = typeof req.query.title === 'string' ? req.query.title.trim() : ''
+    const artist = typeof req.query.artist === 'string' ? req.query.artist.trim() : ''
+    const rawDuration = typeof req.query.duration === 'string' ? Number(req.query.duration) : NaN
+    const durationSec = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.round(rawDuration) : undefined
+
+    if (!title) {
+      res.status(400).json({ ok: false, error: 'Не указано название трека.' })
+      return
+    }
+
+    try {
+      const result = await lookupLyrics({ artist, title, durationSec, refresh })
+      res.setHeader('Cache-Control', 'private, max-age=300')
+      res.json({ ok: true, ...result })
+    } catch (err) {
+      if (err instanceof LyricsUpstreamError) {
+        if (err.retryAfterSec) res.setHeader('Retry-After', String(err.retryAfterSec))
+        res.status(err.statusCode).json({ ok: false, error: err.message })
+        return
+      }
+      res.status(503).json({ ok: false, error: 'Не удалось загрузить слова. Попробуй чуть позже.' })
     }
   })
 

@@ -78,6 +78,7 @@ export function YoutubePlayer() {
   const {
     library,
     player,
+    lyricsTrackId,
     setPlaying,
     setPosition,
     registerYtSeek,
@@ -725,9 +726,11 @@ export function YoutubePlayer() {
     }
   }, [player.currentTrackId, youtubeId, player.isPlaying, player.skipFailures, embedBlocked])
 
-  // Position poll
+  // Position poll — tighter cadence while karaoke sheet is open for smooth line highlight.
+  const karaokeActive = Boolean(lyricsTrackId)
   useEffect(() => {
     if (!player.isPlaying) return
+    const intervalMs = karaokeActive ? 150 : 500
     const id = window.setInterval(() => {
       const p = playerRef.current
       if (!p?.getCurrentTime) return
@@ -740,9 +743,9 @@ export function YoutubePlayer() {
       } catch {
         /* ignore */
       }
-    }, 500)
+    }, intervalMs)
     return () => window.clearInterval(id)
-  }, [player.isPlaying, setPosition])
+  }, [player.isPlaying, karaokeActive, setPosition])
 
   // Cap guard — if somehow still advancing, hard stop
   useEffect(() => {

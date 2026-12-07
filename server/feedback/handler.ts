@@ -255,7 +255,9 @@ export async function handleTelegramFeedbackUpdate(
     await reply(
       cfg,
       chatId,
-      'Запуск агента не настроен (FEEDBACK_CURSOR_AUTOMATION_URL или FEEDBACK_CLOUD_AGENT_API_KEY).',
+      cfg.launchTarget === 'inbox'
+        ? 'Запуск не настроен (нужен FEEDBACK_GITHUB_TOKEN + inbox PR).'
+        : 'Запуск агента не настроен (FEEDBACK_CURSOR_AUTOMATION_URL или FEEDBACK_CLOUD_AGENT_API_KEY).',
       threadOpts,
       fetchImpl,
     )
@@ -269,9 +271,10 @@ export async function handleTelegramFeedbackUpdate(
         await reply(cfg, chatId, 'Очередь пуста.', threadOpts, fetchImpl)
         return { status: 200, body: { ok: true, empty: true } }
       }
+      const queueNumbers = queue.map((q) => q.number)
       const lock = await acquireLock(
         cfg,
-        `mode: go\nby: ${userId}\nqueue: ${queue.map((q) => q.number).join(',')}`,
+        `mode: go\nby: ${userId}\nqueue: ${queueNumbers.join(',')}`,
         fetchImpl,
       )
       if (!lock.ok) {
@@ -284,21 +287,29 @@ export async function handleTelegramFeedbackUpdate(
         )
         return { status: 200, body: { ok: false, locked: true } }
       }
-      const launched = await launchFeedbackAgent(cfg, 'go', fetchImpl)
+      const launched = await launchFeedbackAgent(cfg, 'go', fetchImpl, {
+        queueIssueNumbers: queueNumbers,
+        lockIssueNumber: lock.issueNumber,
+      })
       if (!launched.ok) {
         await reply(cfg, chatId, `ошибка запуска: ${launched.error}`, threadOpts, fetchImpl)
         return { status: 200, body: { ok: false, error: launched.error } }
       }
-      await reply(
-        cfg,
-        chatId,
-        `взято в работу (${queue.length} в очереди, via ${launched.via})`,
-        threadOpts,
-        fetchImpl,
-      )
+      const ack =
+        launched.via === 'inbox'
+          ? `передано в чат проекта (${queue.length} в очереди)`
+          : `взято в работу (${queue.length} в очереди, via ${launched.via})`
+      await reply(cfg, chatId, ack, threadOpts, fetchImpl)
       return {
         status: 200,
-        body: { ok: true, launched: true, via: launched.via, queue: queue.length },
+        body: {
+          ok: true,
+          launched: true,
+          via: launched.via,
+          queue: queue.length,
+          lock: lock.issueNumber,
+          comment: launched.comment || null,
+        },
       }
     } catch (err) {
       const error = err instanceof Error ? err.message : 'go error'
@@ -325,19 +336,29 @@ export async function handleTelegramFeedbackUpdate(
       await reply(cfg, chatId, 'Нет записи о последнем auto-merge.', threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error: 'no last merge' } }
     }
-    const launched = await launchFeedbackAgent(cfg, 'revert', fetchImpl)
+    const launched = await launchFeedbackAgent(cfg, 'revert', fetchImpl, {
+      lockIssueNumber: lock.issueNumber,
+    })
     if (!launched.ok) {
       await reply(cfg, chatId, `ошибка запуска: ${launched.error}`, threadOpts, fetchImpl)
       return { status: 200, body: { ok: false, error: launched.error } }
     }
-    await reply(
-      cfg,
-      chatId,
-      `откат запущен (via ${launched.via})${last.prUrl ? `\n${last.prUrl}` : ''}`,
-      threadOpts,
-      fetchImpl,
-    )
-    return { status: 200, body: { ok: true, launched: true, via: launched.via, mode: 'revert' } }
+    const ack =
+      launched.via === 'inbox'
+        ? `передано в чат проекта (откат)${last.prUrl ? `\n${last.prUrl}` : ''}`
+        : `откат запущен (via ${launched.via})${last.prUrl ? `\n${last.prUrl}` : ''}`
+    await reply(cfg, chatId, ack, threadOpts, fetchImpl)
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        launched: true,
+        via: launched.via,
+        mode: 'revert',
+        lock: lock.issueNumber,
+        comment: launched.comment || null,
+      },
+    }
   } catch (err) {
     const error = err instanceof Error ? err.message : 'revert error'
     await reply(cfg, chatId, `ошибка /revert: ${error}`, threadOpts, fetchImpl)

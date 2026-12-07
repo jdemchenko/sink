@@ -6,8 +6,18 @@ type FetchLike = typeof fetch
 export type LaunchMode = 'go' | 'revert'
 
 export type LaunchResult =
-  | { ok: true; via: 'automation' | 'cloud-agents-api'; detail: string }
+  | {
+      ok: true
+      via: 'inbox' | 'automation' | 'cloud-agents-api'
+      detail: string
+      comment?: string
+    }
   | { ok: false; error: string }
+
+export type LaunchContext = {
+  queueIssueNumbers?: number[]
+  lockIssueNumber?: number
+}
 
 const GO_PROMPT = `You are the Sink Telegram feedback processor for jdemchenko/sink.
 
@@ -44,17 +54,78 @@ export function promptForMode(mode: LaunchMode): string {
   return mode === 'revert' ? REVERT_PROMPT : GO_PROMPT
 }
 
+/** Exact wake comment posted on the feedback-inbox PR. */
+export function buildInboxWakeComment(
+  mode: LaunchMode,
+  ctx: LaunchContext,
+): string {
+  const lock =
+    ctx.lockIssueNumber != null ? `lock=#${ctx.lockIssueNumber}` : 'lock=#?'
+  if (mode === 'revert') {
+    return `/revert ${lock}`
+  }
+  const queue = (ctx.queueIssueNumbers || []).join(',')
+  return `/go queue=${queue || '?'} ${lock}`
+}
+
+async function postInboxComment(
+  cfg: FeedbackConfig,
+  body: string,
+  fetchImpl: FetchLike,
+): Promise<LaunchResult> {
+  if (!cfg.githubToken || !cfg.inboxPrNumber) {
+    return {
+      ok: false,
+      error: 'Inbox mode needs FEEDBACK_GITHUB_TOKEN and FEEDBACK_INBOX_PR',
+    }
+  }
+  const res = await fetchImpl(
+    `https://api.github.com/repos/${cfg.githubRepo}/issues/${cfg.inboxPrNumber}/comments`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${cfg.githubToken}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'sink-feedback-bridge',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ body }),
+    },
+  )
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '')
+    return {
+      ok: false,
+      error: `Inbox PR comment HTTP ${res.status}: ${detail.slice(0, 180)}`,
+    }
+  }
+  return {
+    ok: true,
+    via: 'inbox',
+    detail: `PR #${cfg.inboxPrNumber}`,
+    comment: body,
+  }
+}
+
 export async function launchFeedbackAgent(
   cfg: FeedbackConfig,
   mode: LaunchMode,
   fetchImpl: FetchLike = fetch,
+  ctx: LaunchContext = {},
 ): Promise<LaunchResult> {
   if (!launchConfigured(cfg)) {
     return {
       ok: false,
       error:
-        'Не настроен запуск агента: задай FEEDBACK_CURSOR_AUTOMATION_URL или FEEDBACK_CLOUD_AGENT_API_KEY.',
+        cfg.launchTarget === 'inbox'
+          ? 'Не настроен inbox: нужен FEEDBACK_GITHUB_TOKEN и FEEDBACK_INBOX_PR.'
+          : 'Не настроен запуск агента: задай FEEDBACK_CURSOR_AUTOMATION_URL или FEEDBACK_CLOUD_AGENT_API_KEY.',
     }
+  }
+
+  if (cfg.launchTarget === 'inbox') {
+    return postInboxComment(cfg, buildInboxWakeComment(mode, ctx), fetchImpl)
   }
 
   if (cfg.automationUrl) {
@@ -71,6 +142,8 @@ export async function launchFeedbackAgent(
         source: 'sink-telegram-feedback',
         mode,
         repo: cfg.githubRepo,
+        queue: ctx.queueIssueNumbers || [],
+        lock: ctx.lockIssueNumber ?? null,
         triggeredAt: new Date().toISOString(),
       }),
     })

@@ -123,11 +123,15 @@ delete process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2
 delete process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2
 process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
 process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
+process.env.FEEDBACK_LAUNCH_TARGET = 'automation'
 process.env.FEEDBACK_CURSOR_AUTOMATION_URL = 'https://example.test/hook'
 process.env.FEEDBACK_CURSOR_AUTOMATION_AUTH = 'Bearer test-key'
 
 const { getFeedbackConfig, DEFAULT_FEEDBACK_CHAT_ID, DEFAULT_FEEDBACK_THREAD_ID } = await import('./server/feedback/config.ts')
 const { handleTelegramFeedbackUpdate, verifyWebhookSecret } = await import('./server/feedback/handler.ts')
+const { buildInboxWakeComment } = await import('./server/feedback/launch.ts')
+if (buildInboxWakeComment('go', { queueIssueNumbers: [30, 31], lockIssueNumber: 28 }) !== '/go queue=30,31 lock=#28') process.exit(9)
+if (buildInboxWakeComment('revert', { lockIssueNumber: 28 }) !== '/revert lock=#28') process.exit(9)
 
 if (!verifyWebhookSecret('abc', 'abc')) process.exit(10)
 if (verifyWebhookSecret('nope', 'abc')) process.exit(11)
@@ -299,6 +303,7 @@ delete process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2
 delete process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2
 process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
 process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
+process.env.FEEDBACK_LAUNCH_TARGET = 'automation'
 process.env.FEEDBACK_CURSOR_AUTOMATION_URL = 'https://example.test/hook'
 delete process.env.FEEDBACK_CLOUD_AGENT_API_KEY
 
@@ -419,6 +424,57 @@ if (closedList.includes(30) || closed.has(30)) {
   console.error('must not close real #30', unlocked)
   process.exit(46)
 }
+
+// Inbox launch posts a wake comment on the draft PR.
+process.env.FEEDBACK_LAUNCH_TARGET = 'inbox'
+process.env.FEEDBACK_INBOX_PR = '32'
+delete process.env.FEEDBACK_CURSOR_AUTOMATION_URL
+const inboxCfg = getFeedbackConfig()
+if (inboxCfg.launchTarget !== 'inbox' || inboxCfg.inboxPrNumber !== 32) process.exit(47)
+const inboxCalls = []
+const inboxFetch = async (url, init = {}) => {
+  inboxCalls.push({ url: String(url), method: init.method || 'GET', body: init.body })
+  const u = String(url)
+  const method = init.method || 'GET'
+  if (u.includes('/labels/')) {
+    return new Response(JSON.stringify({ name: 'sink-feedback' }), { status: 200 })
+  }
+  if (u.includes('/issues') && method === 'GET') {
+    return new Response(JSON.stringify([
+      { number: 30, title: 'feedback: real', body: 'x', html_url: 'https://gh/30', state: 'open' },
+    ]), { status: 200 })
+  }
+  if (u.includes('/issues') && method === 'POST' && !u.includes('/comments')) {
+    return new Response(JSON.stringify({ number: 99, title: 'sink-feedback-lock', body: 'x', html_url: 'https://gh/99', state: 'open' }), { status: 201 })
+  }
+  if (u.includes('/issues/32/comments') && method === 'POST') {
+    return new Response(JSON.stringify({ id: 1 }), { status: 201 })
+  }
+  if (u.includes('api.telegram.org')) {
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }
+  return new Response('nope', { status: 404 })
+}
+const inboxGo = await handleTelegramFeedbackUpdate(inboxCfg, {
+  message: {
+    message_id: 40,
+    message_thread_id: 2,
+    text: '/go',
+    chat: { id: -1005674518406 },
+    from: { id: 7 },
+  },
+}, inboxFetch)
+if (!inboxGo.body.launched || inboxGo.body.via !== 'inbox') {
+  console.error(inboxGo, inboxCalls.slice(-5))
+  process.exit(48)
+}
+const wake = inboxCalls.find((c) => String(c.url).includes('/issues/32/comments'))
+if (!wake || String(wake.body) !== JSON.stringify({ body: '/go queue=30 lock=#99' })) {
+  console.error('bad wake comment', wake)
+  process.exit(49)
+}
+const inboxAck = [...inboxCalls].reverse().find((c) => String(c.body || '').includes('передано в чат проекта'))
+if (!inboxAck) process.exit(50)
 
 console.log('allow-star:ok')
 })().catch((err) => { console.error(err); process.exit(1) })

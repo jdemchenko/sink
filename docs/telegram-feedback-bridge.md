@@ -23,9 +23,13 @@ Header when a webhook secret is set:
 | `TELEGRAM_FEEDBACK_WEBHOOK_SECRET_V2` | **preferred** webhook auth (`X-Telegram-Bot-Api-Secret-Token`); missing → fall back to `TELEGRAM_FEEDBACK_WEBHOOK_SECRET`; both missing → POST 503 |
 | `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` | fallback webhook auth if V2 unset |
 | `FEEDBACK_GITHUB_TOKEN` | create/list issues |
-| `FEEDBACK_CURSOR_AUTOMATION_URL` | `/go` primary |
+| `FEEDBACK_LAUNCH_TARGET` | `inbox` (default) or `automation` |
+| `FEEDBACK_INBOX_PR` | draft wake PR number (default `32`) |
+| `FEEDBACK_CURSOR_AUTOMATION_URL` | `/go` when `FEEDBACK_LAUNCH_TARGET=automation` |
 | `FEEDBACK_CURSOR_AUTOMATION_AUTH` | Automation `Authorization` |
-| `FEEDBACK_CLOUD_AGENT_API_KEY` | `/go` fallback (not `CURSOR_*`) |
+| `FEEDBACK_CLOUD_AGENT_API_KEY` | automation fallback (not `CURSOR_*`) |
+
+Inbox mode posts a PR comment `/go queue=<n>,… lock=#<lock>` on the draft feedback-inbox PR so the Project coordinator can wake.
 
 Chat/thread are **not** secrets: defaults `-1005674518406` / topic `2`. Optional overrides: `TELEGRAM_FEEDBACK_CHAT_ID_V2`, `TELEGRAM_FEEDBACK_THREAD_ID_V2` (legacy `TELEGRAM_FEEDBACK_CHAT_ID` / `TELEGRAM_FEEDBACK_THREAD_ID` are ignored). Other optional: `FEEDBACK_GITHUB_REPO`, `FEEDBACK_PREFIX` (default `#правка`), `FEEDBACK_QUEUE_LABEL`.
 

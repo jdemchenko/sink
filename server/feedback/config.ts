@@ -1,3 +1,5 @@
+export type FeedbackLaunchTarget = 'inbox' | 'automation'
+
 export type FeedbackConfig = {
   enabled: boolean
   botToken: string | null
@@ -11,6 +13,10 @@ export type FeedbackConfig = {
   queueLabel: string
   lockIssueTitle: string
   lastMergeIssueTitle: string
+  /** How /go and /revert wake work. Default: inbox (Project coordinator). */
+  launchTarget: FeedbackLaunchTarget
+  /** Draft PR number used as wake inbox (jdemchenko/sink#32). */
+  inboxPrNumber: number | null
   automationUrl: string | null
   automationAuth: string | null
   cloudAgentApiKey: string | null
@@ -23,6 +29,12 @@ export type FeedbackConfig = {
 /** Ivan's Sink forum (not secret). Stale Cursor env CHAT_ID/THREAD_ID are ignored. */
 export const DEFAULT_FEEDBACK_CHAT_ID = '-1005674518406'
 export const DEFAULT_FEEDBACK_THREAD_ID = '2'
+
+/** Durable draft PR on branch `feedback-inbox` — wake channel for the Project coordinator. */
+export const DEFAULT_FEEDBACK_INBOX_PR = 32
+
+/** Default launch path: comment on inbox PR (not Cursor Automation). */
+export const DEFAULT_FEEDBACK_LAUNCH_TARGET: FeedbackLaunchTarget = 'inbox'
 
 function readEnv(name: string): string | null {
   const v = process.env[name]
@@ -38,6 +50,12 @@ function parseIdSet(raw: string | null): Set<string> {
       .map((s) => s.trim())
       .filter(Boolean),
   )
+}
+
+function parseLaunchTarget(raw: string | null): FeedbackLaunchTarget {
+  const v = (raw || '').trim().toLowerCase()
+  if (v === 'automation' || v === 'cloud' || v === 'agent') return 'automation'
+  return DEFAULT_FEEDBACK_LAUNCH_TARGET
 }
 
 /** Feedback bridge config. Missing secrets → enabled=false (Login bot unaffected). */
@@ -85,6 +103,11 @@ export function getFeedbackConfig(): FeedbackConfig {
         ? new Set<string>([DEFAULT_ADMIN_USER_ID])
         : allowedUserIds
 
+  const inboxPrRaw = readEnv('FEEDBACK_INBOX_PR')
+  const inboxPrNumber = inboxPrRaw && /^\d+$/.test(inboxPrRaw)
+    ? Number(inboxPrRaw)
+    : DEFAULT_FEEDBACK_INBOX_PR
+
   return {
     enabled,
     botToken,
@@ -99,6 +122,8 @@ export function getFeedbackConfig(): FeedbackConfig {
     lockIssueTitle: readEnv('FEEDBACK_LOCK_ISSUE_TITLE') || 'sink-feedback-lock',
     lastMergeIssueTitle:
       readEnv('FEEDBACK_LAST_MERGE_ISSUE_TITLE') || 'sink-feedback-last-merge',
+    launchTarget: parseLaunchTarget(readEnv('FEEDBACK_LAUNCH_TARGET')),
+    inboxPrNumber,
     automationUrl,
     automationAuth,
     cloudAgentApiKey,
@@ -110,5 +135,8 @@ export function getFeedbackConfig(): FeedbackConfig {
 }
 
 export function launchConfigured(cfg: FeedbackConfig): boolean {
+  if (cfg.launchTarget === 'inbox') {
+    return Boolean(cfg.githubToken && cfg.inboxPrNumber)
+  }
   return Boolean(cfg.automationUrl || cfg.cloudAgentApiKey)
 }

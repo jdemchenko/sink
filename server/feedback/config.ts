@@ -16,9 +16,13 @@ export type FeedbackConfig = {
   cloudAgentApiKey: string | null
   cloudAgentRepoUrl: string
   cloudAgentRef: string
-  /** Optional forum topic filter (non-secret). Null = accept all topics. */
+  /** Forum topic filter. Null = accept all topics. */
   threadId: string | null
 }
+
+/** Ivan's Sink forum (not secret). Stale Cursor env CHAT_ID/THREAD_ID are ignored. */
+export const DEFAULT_FEEDBACK_CHAT_ID = '-1005674518406'
+export const DEFAULT_FEEDBACK_THREAD_ID = '2'
 
 function readEnv(name: string): string | null {
   const v = process.env[name]
@@ -39,7 +43,13 @@ function parseIdSet(raw: string | null): Set<string> {
 /** Feedback bridge config. Missing secrets → enabled=false (Login bot unaffected). */
 export function getFeedbackConfig(): FeedbackConfig {
   const botToken = readEnv('TELEGRAM_FEEDBACK_BOT_TOKEN')
-  const chatId = readEnv('TELEGRAM_FEEDBACK_CHAT_ID')
+  // Chat/thread are public ids — hardcode defaults. Ignore broken
+  // TELEGRAM_FEEDBACK_CHAT_ID / TELEGRAM_FEEDBACK_THREAD_ID secrets.
+  // Explicit V2 overrides only when set.
+  const chatId =
+    readEnv('TELEGRAM_FEEDBACK_CHAT_ID_V2') || DEFAULT_FEEDBACK_CHAT_ID
+  const threadId =
+    readEnv('TELEGRAM_FEEDBACK_THREAD_ID_V2') || DEFAULT_FEEDBACK_THREAD_ID
   const githubToken = readEnv('FEEDBACK_GITHUB_TOKEN')
   const automationUrl = readEnv('FEEDBACK_CURSOR_AUTOMATION_URL')
   const automationAuth = readEnv('FEEDBACK_CURSOR_AUTOMATION_AUTH')
@@ -89,7 +99,7 @@ export function getFeedbackConfig(): FeedbackConfig {
     cloudAgentRepoUrl:
       readEnv('FEEDBACK_CLOUD_AGENT_REPO_URL') || 'https://github.com/jdemchenko/sink',
     cloudAgentRef: readEnv('FEEDBACK_CLOUD_AGENT_REF') || 'main',
-    threadId: readEnv('TELEGRAM_FEEDBACK_THREAD_ID'),
+    threadId,
   }
 }
 

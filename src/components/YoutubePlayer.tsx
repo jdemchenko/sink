@@ -10,6 +10,10 @@ declare global {
 
 /** Soft stall watchdog — long enough to avoid false fails on slow networks. */
 const BOT_WALL_MS = 12000
+/** Retries for iOS/Safari when playVideo runs after the tap gesture stack ends. */
+const COLD_START_KICK_DELAYS_MS = [220, 650, 1300, 2300]
+/** Ignore transient PAUSED right after loadVideoById so React isPlaying stays true. */
+const TRACK_SWITCH_PAUSE_GRACE_MS = 2600
 
 let apiLoading: Promise<void> | null = null
 
@@ -47,12 +51,15 @@ export function YoutubePlayer() {
   } = useApp()
   const hostRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<any>(null)
+  const readyRef = useRef(false)
   const videoIdRef = useRef<string | null>(null)
   const failureTimer = useRef<number | null>(null)
   const botWallTimer = useRef<number | null>(null)
+  const kickTimer = useRef<number | null>(null)
   const sawPlayingRef = useRef(false)
   const wantPlayRef = useRef(false)
   const resumeAttemptsRef = useRef(0)
+  const trackSwitchAtRef = useRef(0)
   const skipNextRef = useRef(skipNext)
   const setPlayingRef = useRef(setPlaying)
   const reportEmbedErrorRef = useRef(reportEmbedError)
@@ -66,6 +73,17 @@ export function YoutubePlayer() {
   skipNextRef.current = skipNext
   setPlayingRef.current = setPlaying
   reportEmbedErrorRef.current = reportEmbedError
+
+  // Pre-load IFrame API on mount so the first track tap does not await script download
+  // after the user-gesture stack has already ended (common iOS Safari double-tap symptom).
+  useEffect(() => {
+    void loadYoutubeApi().catch(() => {})
+    return () => {
+      if (failureTimer.current) window.clearTimeout(failureTimer.current)
+      if (botWallTimer.current) window.clearTimeout(botWallTimer.current)
+      if (kickTimer.current) window.clearTimeout(kickTimer.current)
+    }
+  }, [])
 
   // Bridge PlayerChrome scrubber → IFrame API seekTo (allowSeekAhead=true).
   useEffect(() => {
@@ -91,11 +109,83 @@ export function YoutubePlayer() {
         window.clearTimeout(botWallTimer.current)
         botWallTimer.current = null
       }
+      if (kickTimer.current) {
+        window.clearTimeout(kickTimer.current)
+        kickTimer.current = null
+      }
+    }
+
+    function ensureUnmuted(playerInstance: any) {
+      if (!playerInstance) return
+      try {
+        if (typeof playerInstance.isMuted === 'function' && playerInstance.isMuted()) {
+          playerInstance.unMute?.()
+        } else {
+          playerInstance.unMute?.()
+        }
+        if (typeof playerInstance.getVolume === 'function') {
+          const vol = Number(playerInstance.getVolume())
+          if (!Number.isFinite(vol) || vol <= 0) {
+            playerInstance.setVolume?.(100)
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+
+    function configureIframeAttributes(playerInstance: any) {
+      try {
+        const iframe = playerInstance?.getIframe?.() as HTMLIFrameElement | null | undefined
+        if (!iframe) return
+        iframe.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen')
+        iframe.setAttribute('playsinline', '1')
+      } catch {
+        /* ignore */
+      }
+    }
+
+    /** Optional hook for Sink Browser (PR #16); no-op on plain Safari/web. */
+    function armNativeTrackSwitch() {
+      const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+      guard?.armTrackSwitchPlayback?.()
+    }
+
+    function scheduleColdStartKick(attemptIdx = 0) {
+      if (kickTimer.current) window.clearTimeout(kickTimer.current)
+      if (attemptIdx >= COLD_START_KICK_DELAYS_MS.length) return
+      const delay = COLD_START_KICK_DELAYS_MS[attemptIdx]!
+      kickTimer.current = window.setTimeout(() => {
+        kickTimer.current = null
+        if (cancelled || sawPlayingRef.current || !wantPlayRef.current) return
+        const p = playerRef.current
+        if (!p) return
+        try {
+          const st =
+            readyRef.current && typeof p.getPlayerState === 'function' ? p.getPlayerState() : -1
+          // -1 unstarted, 2 paused, 5 cued — re-issue playVideo after the gesture stack.
+          if (st === -1 || st === 2 || st === 5) {
+            resumeAttemptsRef.current += 1
+            if (readyRef.current) {
+              ensureUnmuted(p)
+              p.playVideo?.()
+            }
+            const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+            guard?.kickIframePlay?.()
+            scheduleColdStartKick(attemptIdx + 1)
+          } else if (st === 3) {
+            scheduleColdStartKick(attemptIdx + 1)
+          }
+        } catch {
+          scheduleColdStartKick(attemptIdx + 1)
+        }
+      }, delay)
     }
 
     function armBotWallWatch() {
       clearBotWallTimer()
       sawPlayingRef.current = false
+      scheduleColdStartKick(0)
       // YouTube's "confirm you are not a bot" interstitial often never fires onError —
       // the iframe just sits paused. Treat "wanted play but never PLAYING" as a soft fail.
       botWallTimer.current = window.setTimeout(() => {
@@ -112,12 +202,27 @@ export function YoutubePlayer() {
       if (cancelled) return
 
       if (!playerRef.current) {
+        readyRef.current = false
+        const initialVideoId = youtubeId || undefined
+        const initialAutoplay = wantPlayRef.current ? 1 : 0
+        // Record videoId before onReady so syncPlayback does not reload the cold autoplay.
+        videoIdRef.current = initialVideoId ?? null
+        trackSwitchAtRef.current = initialAutoplay === 1 ? Date.now() : 0
+        if (initialAutoplay === 1) {
+          armNativeTrackSwitch()
+        }
+
         playerRef.current = new window.YT.Player(hostRef.current, {
           width: '100%',
           height: '100%',
           host: 'https://www.youtube-nocookie.com',
+          videoId: initialVideoId,
           playerVars: {
-            autoplay: 0,
+            // Cold create with autoplay:1 when the tap already set isPlaying — otherwise
+            // loadVideoById/playVideo run only from useEffect after the gesture ended (iOS
+            // then needs a second tap). Compatible with Sink Browser kicks in PR #16.
+            autoplay: initialAutoplay,
+            mute: 0,
             controls: 1,
             rel: 0,
             modestbranding: 1,
@@ -126,6 +231,9 @@ export function YoutubePlayer() {
           },
           events: {
             onReady: () => {
+              readyRef.current = true
+              configureIframeAttributes(playerRef.current)
+              ensureUnmuted(playerRef.current)
               syncPlayback()
             },
             onStateChange: (e: any) => {
@@ -134,11 +242,13 @@ export function YoutubePlayer() {
               const paused = YT?.PAUSED ?? 2
               const ended = YT?.ENDED ?? 0
               const buffering = YT?.BUFFERING ?? 3
+              const cued = YT?.CUED ?? 5
 
               if (e.data === playing) {
                 sawPlayingRef.current = true
                 resumeAttemptsRef.current = 0
                 clearBotWallTimer()
+                ensureUnmuted(playerRef.current)
                 setPlayingRef.current(true)
                 return
               }
@@ -148,12 +258,33 @@ export function YoutubePlayer() {
                 return
               }
 
-              if (e.data === paused) {
-                // loadVideoById often emits a transient PAUSED — don't drop isPlaying
-                // or the next track sits idle until the user hits play again.
-                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 2) {
+              if (e.data === cued) {
+                if (wantPlayRef.current && !sawPlayingRef.current && resumeAttemptsRef.current < 6) {
                   resumeAttemptsRef.current += 1
                   try {
+                    ensureUnmuted(playerRef.current)
+                    playerRef.current?.playVideo()
+                  } catch {
+                    /* ignore */
+                  }
+                }
+                return
+              }
+
+              if (e.data === paused) {
+                const inRecentTrackSwitch =
+                  trackSwitchAtRef.current > 0 &&
+                  Date.now() - trackSwitchAtRef.current < TRACK_SWITCH_PAUSE_GRACE_MS
+                // loadVideoById often emits a transient PAUSED — don't drop isPlaying
+                // or the next track sits idle until the user hits play again.
+                if (
+                  wantPlayRef.current &&
+                  (!sawPlayingRef.current || inRecentTrackSwitch) &&
+                  resumeAttemptsRef.current < 6
+                ) {
+                  resumeAttemptsRef.current += 1
+                  try {
+                    ensureUnmuted(playerRef.current)
                     playerRef.current?.playVideo()
                   } catch {
                     /* ignore */
@@ -170,6 +301,9 @@ export function YoutubePlayer() {
 
               if (e.data === ended) {
                 clearBotWallTimer()
+                // Keep Sink Browser auto-advance path intact when the media guard is present.
+                const guard = (window as unknown as Record<string, any>).__sinkBrowserMediaGuard
+                guard?.armTrackSwitchPlayback?.()
                 skipNextRef.current()
               }
             },
@@ -179,6 +313,10 @@ export function YoutubePlayer() {
             },
           },
         })
+        configureIframeAttributes(playerRef.current)
+        if (initialAutoplay === 1) {
+          armBotWallWatch()
+        }
       } else {
         syncPlayback()
       }
@@ -191,8 +329,11 @@ export function YoutubePlayer() {
         videoIdRef.current = youtubeId
         resumeAttemptsRef.current = 0
         sawPlayingRef.current = false
+        trackSwitchAtRef.current = player.isPlaying ? Date.now() : 0
         try {
           if (player.isPlaying) {
+            armNativeTrackSwitch()
+            ensureUnmuted(p)
             p.loadVideoById(youtubeId)
             armBotWallWatch()
           } else {
@@ -206,6 +347,8 @@ export function YoutubePlayer() {
       }
       if (player.isPlaying) {
         try {
+          armNativeTrackSwitch()
+          ensureUnmuted(p)
           p.playVideo()
           if (!sawPlayingRef.current) armBotWallWatch()
         } catch {
@@ -213,6 +356,7 @@ export function YoutubePlayer() {
         }
       } else {
         clearBotWallTimer()
+        trackSwitchAtRef.current = 0
         try {
           p.pauseVideo()
         } catch {

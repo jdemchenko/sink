@@ -51,7 +51,11 @@ export function getFeedbackConfig(): FeedbackConfig {
     for (const id of adminUserIds) allowedUserIds.add(id)
   }
 
-  const webhookSecret = readEnv('TELEGRAM_FEEDBACK_WEBHOOK_SECRET')
+  // Prefer V2 so a new Cursor Apps binding can redeploy without fighting a stale
+  // TELEGRAM_FEEDBACK_WEBHOOK_SECRET value that never got Apply'd.
+  const webhookSecret =
+    readEnv('TELEGRAM_FEEDBACK_WEBHOOK_SECRET_V2') ||
+    readEnv('TELEGRAM_FEEDBACK_WEBHOOK_SECRET')
   // Webhook secret is mandatory when the bridge is on — refuse unauthenticated posts.
   const enabled = Boolean(
     botToken && chatId && githubToken && allowedUserIds.size > 0 && webhookSecret,

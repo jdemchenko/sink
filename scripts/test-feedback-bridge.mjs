@@ -413,6 +413,7 @@ if (noSecret.status !== 503) {
 }
 
 process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
+delete process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET_V2
 const badHeader = await fetch('http://127.0.0.1:' + port + '/api/telegram/feedback', {
   method: 'POST',
   headers: {
@@ -438,6 +439,34 @@ const okJson = await okAuthEmpty.json()
 if (okAuthEmpty.status !== 200 || !okJson.ignored) {
   console.error('expected ignored update', okAuthEmpty.status, okJson)
   process.exit(54)
+}
+
+// V2 wins over the legacy name when both are set.
+process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET_V2 = 'whsec-v2'
+const stillLegacy = await fetch('http://127.0.0.1:' + port + '/api/telegram/feedback', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Telegram-Bot-Api-Secret-Token': 'whsec',
+  },
+  body: JSON.stringify({}),
+})
+if (stillLegacy.status !== 401) {
+  console.error('expected 401 for legacy when V2 set', stillLegacy.status, await stillLegacy.text())
+  process.exit(55)
+}
+const okV2 = await fetch('http://127.0.0.1:' + port + '/api/telegram/feedback', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Telegram-Bot-Api-Secret-Token': 'whsec-v2',
+  },
+  body: JSON.stringify({}),
+})
+const okV2Json = await okV2.json()
+if (okV2.status !== 200 || !okV2Json.ignored) {
+  console.error('expected V2 auth', okV2.status, okV2Json)
+  process.exit(56)
 }
 
 await new Promise((r) => server.close(r))

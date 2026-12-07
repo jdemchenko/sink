@@ -365,7 +365,8 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
                 let queue = player.orderedQueue.isEmpty ? (player.queue.isEmpty ? [cur.id] : player.queue) : player.orderedQueue
                 sendPlayTrackCommand(track: cur, queue: queue)
             } else {
-                evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
+                // Sticky-mark media-guard pause in the same JS turn as SPA pause (issue #38).
+                evalSinkUserPause()
             }
             return
         }
@@ -405,10 +406,30 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
             syncNativeNowPlaying(force: true)
             return
         }
+        // Issue #38: sticky-mark user pause in MediaBackgroundingScript (all frames, including
+        // the YouTube iframe) in the same JS turn as SPA pauseVideo(). YouTube often pauses via
+        // C++ without calling HTMLMediaElement.prototype.pause, so without this mark the
+        // lock-screen anti-auto-pause guard resumes playback ~1s later.
         player.isPlaying = false
         optimisticPlayerGuardUntil = Date().addingTimeInterval(1.2)
         syncNativeNowPlaying(force: true)
-        evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
+        evalSinkUserPause()
+    }
+
+    /// Marks sticky Lock Screen / UI user-pause then pauses Sink SPA in one JS evaluation
+    /// (broadcasts to YouTube iframes via MediaBackgroundingScript).
+    private func evalSinkUserPause() {
+        evalSink(
+            """
+            window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.markUserPause && window.__sinkBrowserMediaGuard.markUserPause();
+            window.__sinkExtension && window.__sinkExtension.pause();
+            """
+        )
+        // Also mark the signed-in account WebView if it is the active audio host.
+        if let yt = youtubeAccountWebView {
+            let js = "window.__sinkBrowserMediaGuard && window.__sinkBrowserMediaGuard.markUserPause && window.__sinkBrowserMediaGuard.markUserPause();"
+            yt.evaluateJavaScript(js, in: nil, in: .page, completionHandler: nil)
+        }
     }
 
     func stopAndClearActiveTrack() {
@@ -421,7 +442,7 @@ final class SinkExtensionController: NSObject, ObservableObject, WKScriptMessage
         optimisticPlayerGuardUntil = Date().addingTimeInterval(1.2)
         persistCachedPlayerSnapshot(player)
         nowPlayingBridge.clearNowPlaying()
-        evalSink("window.__sinkExtension && window.__sinkExtension.pause();")
+        evalSinkUserPause()
     }
 
     /// Publishes current Sink track metadata & playback state to `MPNowPlayingInfoCenter` so iOS

@@ -196,6 +196,12 @@ final class MediaBackgroundingEngine {
         beginTransientBackgroundGuardTask(durationSeconds: durationSeconds)
     }
 
+    /// Cancels pending `resumeAfterBackground` / foreground nudges when the user explicitly pauses
+    /// from Lock Screen / Control Center / AirPods so a later scheduled play() cannot undo pause (#38).
+    func cancelResumeNudgesForUserPause() {
+        cancelPendingResumeNudges()
+    }
+
     private func scheduleResumeNudges(
         js: String,
         delaysMs: [Int],

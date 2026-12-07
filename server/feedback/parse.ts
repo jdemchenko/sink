@@ -37,6 +37,14 @@ export function isAllowedUser(userId: number | string, allowed: Set<string>): bo
   return allowed.has(String(userId))
 }
 
+/**
+ * Admin check for /go and /revert. Never treats `*` as allow-all — only numeric ids.
+ */
+export function isAdminUser(userId: number | string, admins: Set<string>): boolean {
+  if (!admins.size) return false
+  return admins.has(String(userId))
+}
+
 /** Strip quotes/whitespace so Cursor secret paste quirks still match Telegram ids. */
 export function sanitizeTelegramId(value: number | string | null | undefined): string | null {
   if (value == null) return null

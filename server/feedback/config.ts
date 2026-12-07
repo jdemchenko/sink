@@ -55,7 +55,11 @@ export function getFeedbackConfig(): FeedbackConfig {
   const automationAuth = readEnv('FEEDBACK_CURSOR_AUTOMATION_AUTH')
   const cloudAgentApiKey = readEnv('FEEDBACK_CLOUD_AGENT_API_KEY')
   const allowedUserIds = parseIdSet(readEnv('TELEGRAM_FEEDBACK_ALLOWED_USER_IDS'))
-  const adminUserIds = parseIdSet(readEnv('TELEGRAM_FEEDBACK_ADMIN_USER_IDS'))
+  const rawAdminIds = parseIdSet(readEnv('TELEGRAM_FEEDBACK_ADMIN_USER_IDS'))
+  // `*` must never make everyone an admin (ALLOWED=* is for #правка only).
+  const adminUserIds = new Set(
+    [...rawAdminIds].filter((id) => id !== '*'),
+  )
   // Admins are always allowed to submit #правка too (unless allow-list is already `*`).
   if (!allowedUserIds.has('*')) {
     for (const id of adminUserIds) allowedUserIds.add(id)
@@ -72,11 +76,13 @@ export function getFeedbackConfig(): FeedbackConfig {
   )
 
   // Never fall back admin → allowed when allowed is `*` (that would make everyone admin).
+  // Default admin: Ivan (forum owner) when ADMIN secret is missing or only `*`.
+  const DEFAULT_ADMIN_USER_ID = '122525134'
   const resolvedAdmins =
     adminUserIds.size > 0
       ? adminUserIds
       : allowedUserIds.has('*')
-        ? new Set<string>()
+        ? new Set<string>([DEFAULT_ADMIN_USER_ID])
         : allowedUserIds
 
   return {

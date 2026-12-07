@@ -23,6 +23,7 @@ import {
   saveLibrary,
   upsertUser,
 } from './userStore.ts'
+import { mountFeedbackRoutes } from './feedback/router.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export const rootDir = path.resolve(__dirname, '..')
@@ -62,6 +63,8 @@ export function createApp() {
       sessionReady: cfg.sessionReady,
     })
   })
+
+  mountFeedbackRoutes(app)
 
   app.get('/api/auth/config', (_req, res) => {
     const cfg = getAuthConfig()

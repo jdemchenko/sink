@@ -10,6 +10,7 @@
     "build": "tsc -b && vite build && node scripts/migrate.mjs",
     "start": "NODE_ENV=production tsx server/index.ts",
     "lint": "oxlint",
+    "test:feedback": "node scripts/test-feedback-bridge.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

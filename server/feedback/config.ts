@@ -1,0 +1,80 @@
+export type FeedbackConfig = {
+  enabled: boolean
+  botToken: string | null
+  chatId: string | null
+  allowedUserIds: Set<string>
+  adminUserIds: Set<string>
+  webhookSecret: string | null
+  githubToken: string | null
+  githubRepo: string
+  feedbackPrefix: string
+  queueLabel: string
+  lockIssueTitle: string
+  lastMergeIssueTitle: string
+  automationUrl: string | null
+  automationAuth: string | null
+  cloudAgentApiKey: string | null
+  cloudAgentRepoUrl: string
+  cloudAgentRef: string
+  /** Optional forum topic filter (non-secret). Null = accept all topics. */
+  threadId: string | null
+}
+
+function readEnv(name: string): string | null {
+  const v = process.env[name]
+  if (!v || !String(v).trim()) return null
+  return String(v).trim()
+}
+
+function parseIdSet(raw: string | null): Set<string> {
+  if (!raw) return new Set()
+  return new Set(
+    raw
+      .split(/[,;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )
+}
+
+/** Feedback bridge config. Missing secrets → enabled=false (Login bot unaffected). */
+export function getFeedbackConfig(): FeedbackConfig {
+  const botToken = readEnv('TELEGRAM_FEEDBACK_BOT_TOKEN')
+  const chatId = readEnv('TELEGRAM_FEEDBACK_CHAT_ID')
+  const githubToken = readEnv('FEEDBACK_GITHUB_TOKEN')
+  const automationUrl = readEnv('FEEDBACK_CURSOR_AUTOMATION_URL')
+  const automationAuth = readEnv('FEEDBACK_CURSOR_AUTOMATION_AUTH')
+  const cloudAgentApiKey = readEnv('FEEDBACK_CLOUD_AGENT_API_KEY')
+  const allowedUserIds = parseIdSet(readEnv('TELEGRAM_FEEDBACK_ALLOWED_USER_IDS'))
+  const adminUserIds = parseIdSet(readEnv('TELEGRAM_FEEDBACK_ADMIN_USER_IDS'))
+  // Admins are always allowed to submit #правка too.
+  for (const id of adminUserIds) allowedUserIds.add(id)
+
+  const enabled = Boolean(botToken && chatId && githubToken && allowedUserIds.size > 0)
+
+  return {
+    enabled,
+    botToken,
+    chatId,
+    allowedUserIds,
+    adminUserIds: adminUserIds.size > 0 ? adminUserIds : allowedUserIds,
+    webhookSecret: readEnv('TELEGRAM_FEEDBACK_WEBHOOK_SECRET'),
+    githubToken,
+    githubRepo: readEnv('FEEDBACK_GITHUB_REPO') || 'jdemchenko/sink',
+    feedbackPrefix: (readEnv('FEEDBACK_PREFIX') || '#правка').toLowerCase(),
+    queueLabel: readEnv('FEEDBACK_QUEUE_LABEL') || 'sink-feedback',
+    lockIssueTitle: readEnv('FEEDBACK_LOCK_ISSUE_TITLE') || 'sink-feedback-lock',
+    lastMergeIssueTitle:
+      readEnv('FEEDBACK_LAST_MERGE_ISSUE_TITLE') || 'sink-feedback-last-merge',
+    automationUrl,
+    automationAuth,
+    cloudAgentApiKey,
+    cloudAgentRepoUrl:
+      readEnv('FEEDBACK_CLOUD_AGENT_REPO_URL') || 'https://github.com/jdemchenko/sink',
+    cloudAgentRef: readEnv('FEEDBACK_CLOUD_AGENT_REF') || 'main',
+    threadId: readEnv('TELEGRAM_FEEDBACK_THREAD_ID'),
+  }
+}
+
+export function launchConfigured(cfg: FeedbackConfig): boolean {
+  return Boolean(cfg.automationUrl || cfg.cloudAgentApiKey)
+}

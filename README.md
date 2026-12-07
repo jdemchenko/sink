@@ -31,6 +31,8 @@ npm run dev
 
 Секреты не коммить. На publish — Cursor Secrets / `bind-app-secrets`. См. `docs/telegram-bot-setup.md`.
 
+Очередь правок из Telegram-группы (`#правка` → GitHub issues, `/go` → один Cursor agent): `docs/telegram-feedback-bridge.md`.
+
 ## База данных
 
 `cursor-app.json` запрашивает Postgres у Cursor Apps. Локально без `DATABASE_URL` используется in-memory PGlite. Миграции: `migrations/*.sql`, применяются в `npm run build` через `scripts/migrate.mjs`.

@@ -1,6 +1,17 @@
+# One-shot / manual cleanup of resolved sink-feedback queue issues.
 name: close-feedback-queue
 on:
   workflow_dispatch:
+    inputs:
+      numbers:
+        description: 'Comma-separated issue numbers to close (e.g. 37,38)'
+        required: true
+        type: string
+      comment:
+        description: 'Closing comment'
+        required: false
+        default: 'исправлено в main'
+        type: string
   push:
     paths:
       - '.github/workflows/close-feedback-queue.yml'
@@ -12,10 +23,25 @@ jobs:
       contents: read
     steps:
       - uses: actions/github-script@v7
+        env:
+          CLOSE_NUMBERS: ${{ github.event.inputs.numbers || '37,38' }}
+          CLOSE_COMMENT: ${{ github.event.inputs.comment || 'исправлено в main, PR #41 / #43 (Lock Screen); #30 уже закрыт (PR #34)' }}
         with:
           script: |
-            const nums = [30, 36]
+            const raw = process.env.CLOSE_NUMBERS || ''
+            const comment = process.env.CLOSE_COMMENT || 'исправлено в main'
+            const nums = raw.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean).map(Number).filter((n) => Number.isFinite(n) && n > 0)
             for (const issue_number of nums) {
+              try {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number,
+                  body: comment,
+                })
+              } catch (e) {
+                core.warning(`comment #${issue_number}: ${e.message}`)
+              }
               try {
                 await github.rest.issues.update({
                   owner: context.repo.owner,
@@ -27,4 +53,41 @@ jobs:
               } catch (e) {
                 core.warning(`#${issue_number}: ${e.message}`)
               }
+            }
+
+            // Seed / refresh sink-feedback-last-merge (latest feedback-related merge).
+            const title = 'sink-feedback-last-merge'
+            const body = [
+              '<!-- sink-feedback-last-merge -->',
+              'pr_number: 16',
+              'pr_url: https://github.com/jdemchenko/sink/pull/16',
+              'merge_sha: bd3631695d5f8ce52744cd690983e19eaf387cc3',
+              'merged_at: 2026-12-07T15:21:31Z',
+            ].join('\n')
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'all',
+              per_page: 50,
+            })
+            const existing = issues.data.find((i) => !i.pull_request && i.title === title)
+            if (existing) {
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                state: 'open',
+                title,
+                body,
+              })
+              core.info(`updated last-merge #${existing.number}`)
+            } else {
+              const created = await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['sink-feedback'],
+              })
+              core.info(`created last-merge #${created.data.number}`)
             }

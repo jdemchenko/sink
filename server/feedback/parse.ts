@@ -4,7 +4,27 @@ export type FeedbackIntent =
   | { kind: 'revert' }
   | { kind: 'status' }
   | { kind: 'unlock' }
+  | { kind: 'done'; issueNumbers: number[] }
   | { kind: 'ignore' }
+
+/** Parse `/done 37 38` / `/done 37,38` into issue numbers. */
+export function parseDoneIssueNumbers(raw: string): number[] {
+  const parts = String(raw || '')
+    .replace(/^\/done(?:@\w+)?/i, '')
+    .split(/[\s,;]+/)
+    .map((p) => p.replace(/^#/, '').trim())
+    .filter(Boolean)
+  const nums: number[] = []
+  const seen = new Set<number>()
+  for (const p of parts) {
+    if (!/^\d+$/.test(p)) continue
+    const n = Number(p)
+    if (!Number.isFinite(n) || n <= 0 || seen.has(n)) continue
+    seen.add(n)
+    nums.push(n)
+  }
+  return nums
+}
 
 /** Parse a Telegram message text into a feedback intent. Prefix match is case-insensitive. */
 export function parseFeedbackMessage(text: string, prefix: string): FeedbackIntent {
@@ -16,6 +36,11 @@ export function parseFeedbackMessage(text: string, prefix: string): FeedbackInte
   if (command === '/revert') return { kind: 'revert' }
   if (command === '/status') return { kind: 'status' }
   if (command === '/unlock') return { kind: 'unlock' }
+  if (command === '/done') {
+    const issueNumbers = parseDoneIssueNumbers(raw)
+    if (!issueNumbers.length) return { kind: 'ignore' }
+    return { kind: 'done', issueNumbers }
+  }
 
   const normalizedPrefix = prefix.trim().toLowerCase()
   const lower = raw.toLowerCase()

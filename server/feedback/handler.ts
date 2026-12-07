@@ -5,6 +5,7 @@ import {
   acquireLock,
   closeIssue,
   closeIssueNumbers,
+  closeIssueWithComment,
   enqueueFeedback,
   listOpenQueue,
   LOCK_STALE_MS,
@@ -23,6 +24,21 @@ import {
 import { telegramSendMessage } from './telegramApi.ts'
 
 type FetchLike = typeof fetch
+
+function formatLastMergeLine(
+  last: Awaited<ReturnType<typeof readLastMerge>>,
+): string {
+  if (!last?.prNumber && !last?.prUrl) return 'последний merge: —'
+  const pr =
+    last.prUrl ||
+    (last.prNumber != null ? `PR #${last.prNumber}` : null) ||
+    'PR'
+  const when = last.mergedAt
+    ? ` ${last.mergedAt.replace(/\.\d{3}Z$/, 'Z')}`
+    : ''
+  const sha = last.mergeSha ? ` (${last.mergeSha.slice(0, 7)})` : ''
+  return `последний merge: ${pr}${when}${sha}`
+}
 
 export type TelegramUpdate = {
   update_id?: number
@@ -199,9 +215,7 @@ export async function handleTelegramFeedbackUpdate(
           ? `снято устаревших lock: ${lock.staleReleased.map((n) => `#${n}`).join(', ')}`
           : null,
         `lock старше ${staleMin} мин снимается сам; админ: /unlock`,
-        last?.prUrl
-          ? `последний merge: ${last.prUrl}${last.mergeSha ? ` (${last.mergeSha.slice(0, 7)})` : ''}`
-          : 'последний merge: —',
+        formatLastMergeLine(last),
         launchConfigured(cfg) ? 'запуск агента: настроен' : 'запуск агента: не настроен',
       ].filter(Boolean) as string[]
       await reply(cfg, chatId, lines.join('\n'), threadOpts, fetchImpl)
@@ -213,6 +227,14 @@ export async function handleTelegramFeedbackUpdate(
           queue: queue.length,
           locked: lock.locked,
           staleReleased: lock.staleReleased || [],
+          lastMerge: last
+            ? {
+                prNumber: last.prNumber,
+                prUrl: last.prUrl,
+                mergeSha: last.mergeSha,
+                mergedAt: last.mergedAt,
+              }
+            : null,
         },
       }
     } catch (err) {
@@ -222,10 +244,41 @@ export async function handleTelegramFeedbackUpdate(
     }
   }
 
-  // /go, /revert, /unlock — admin only (`*` in ADMIN secret is ignored; numeric ids only)
+  // /go, /revert, /unlock, /done — admin only (`*` in ADMIN secret is ignored; numeric ids only)
   if (!isAdminUser(userId, cfg.adminUserIds)) {
     await reply(cfg, chatId, 'Только админ.', threadOpts, fetchImpl)
     return { status: 200, body: { ok: true, denied: true, reason: 'admin' } }
+  }
+
+  if (intent.kind === 'done') {
+    try {
+      const closed: number[] = []
+      const failed: string[] = []
+      for (const n of intent.issueNumbers) {
+        const result = await closeIssueWithComment(
+          cfg,
+          n,
+          `исправлено (админ /done #${n})`,
+          fetchImpl,
+        )
+        if (result.ok) closed.push(n)
+        else failed.push(result.error)
+      }
+      const text =
+        closed.length > 0
+          ? `снято с очереди: ${closed.map((n) => `#${n}`).join(', ')}`
+          : 'ничего не закрыто'
+      const extra = failed.length ? `\nошибки: ${failed.join('; ')}` : ''
+      await reply(cfg, chatId, `${text}${extra}`, threadOpts, fetchImpl)
+      return {
+        status: 200,
+        body: { ok: failed.length === 0, done: true, closed, failed },
+      }
+    } catch (err) {
+      const error = err instanceof Error ? err.message : 'done error'
+      await reply(cfg, chatId, `ошибка /done: ${error}`, threadOpts, fetchImpl)
+      return { status: 200, body: { ok: false, error } }
+    }
   }
 
   if (intent.kind === 'unlock') {

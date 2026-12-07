@@ -396,6 +396,100 @@ export async function readLastMerge(
   return parseLastMergeBody(issue.body)
 }
 
+export function buildLastMergeBody(input: {
+  prNumber: number | string
+  prUrl: string
+  mergeSha?: string | null
+  mergedAt?: string | null
+}): string {
+  return [
+    '<!-- sink-feedback-last-merge -->',
+    `pr_number: ${input.prNumber}`,
+    `pr_url: ${input.prUrl}`,
+    `merge_sha: ${input.mergeSha || ''}`,
+    `merged_at: ${input.mergedAt || new Date().toISOString()}`,
+  ].join('\n')
+}
+
+export async function writeLastMerge(
+  cfg: FeedbackConfig,
+  input: {
+    prNumber: number | string
+    prUrl: string
+    mergeSha?: string | null
+    mergedAt?: string | null
+  },
+  fetchImpl: FetchLike = fetch,
+): Promise<{ ok: true; issueNumber: number } | { ok: false; error: string }> {
+  if (!cfg.githubToken) {
+    return { ok: false, error: 'FEEDBACK_GITHUB_TOKEN missing' }
+  }
+  const body = buildLastMergeBody(input)
+  const existing = await findIssueByTitle(cfg, cfg.lastMergeIssueTitle, fetchImpl)
+  if (existing) {
+    const res = await fetchImpl(`${apiBase(cfg.githubRepo)}/issues/${existing.number}`, {
+      method: 'PATCH',
+      headers: { ...headers(cfg.githubToken), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        state: 'open',
+        title: cfg.lastMergeIssueTitle,
+        body,
+      }),
+    })
+    if (!res.ok) {
+      return { ok: false, error: `update last-merge HTTP ${res.status}` }
+    }
+    return { ok: true, issueNumber: existing.number }
+  }
+  await ensureLabel(cfg, fetchImpl)
+  const res = await fetchImpl(`${apiBase(cfg.githubRepo)}/issues`, {
+    method: 'POST',
+    headers: { ...headers(cfg.githubToken), 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: cfg.lastMergeIssueTitle,
+      body,
+      labels: [cfg.queueLabel],
+    }),
+  })
+  if (!res.ok) {
+    return { ok: false, error: `create last-merge HTTP ${res.status}` }
+  }
+  const created = (await res.json().catch(() => ({}))) as { number?: number }
+  if (!created.number) return { ok: false, error: 'create last-merge missing number' }
+  return { ok: true, issueNumber: created.number }
+}
+
+/** Close an issue and optionally leave a comment first. */
+export async function closeIssueWithComment(
+  cfg: FeedbackConfig,
+  issueNumber: number,
+  comment: string | null,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  if (!cfg.githubToken) {
+    return { ok: false, status: 0, error: 'FEEDBACK_GITHUB_TOKEN missing' }
+  }
+  if (comment && comment.trim()) {
+    const c = await fetchImpl(
+      `${apiBase(cfg.githubRepo)}/issues/${issueNumber}/comments`,
+      {
+        method: 'POST',
+        headers: { ...headers(cfg.githubToken), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: comment.trim() }),
+      },
+    )
+    if (!c.ok && c.status !== 404) {
+      const detail = await c.text().catch(() => '')
+      return {
+        ok: false,
+        status: c.status,
+        error: `comment #${issueNumber} HTTP ${c.status}: ${detail.slice(0, 120)}`,
+      }
+    }
+  }
+  return closeIssue(cfg, issueNumber, fetchImpl)
+}
+
 export type StatusMessageRecord = {
   messageId: number | null
   chatId: string | null

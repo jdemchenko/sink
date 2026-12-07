@@ -28,6 +28,9 @@ function runTs(code) {
   const out = runTs(`
 import { parseFeedbackMessage, isAllowedUser, isAdminUser, isAllowedChat, isAllowedThread, idHint } from './server/feedback/parse.ts'
 import { isLockStale, parseLockedAtMs, LOCK_STALE_MS } from './server/feedback/githubQueue.ts'
+import { parseClosingIssueNumbers } from './server/feedback/closingRefs.ts'
+if (JSON.stringify(parseClosingIssueNumbers('Fixes #37', 'Closes #38', 'title (#30)')) !== JSON.stringify([30,37,38])) process.exit(18)
+if (parseClosingIssueNumbers('no refs').length !== 0) process.exit(19)
 const cases = [
   [parseFeedbackMessage('#правка починить seek', '#правка'), { kind: 'enqueue', text: 'починить seek' }],
   [parseFeedbackMessage('#Правка: кнопка', '#правка'), { kind: 'enqueue', text: 'кнопка' }],
@@ -37,6 +40,9 @@ const cases = [
   [parseFeedbackMessage('/status', '#правка'), { kind: 'status' }],
   [parseFeedbackMessage('/unlock', '#правка'), { kind: 'unlock' }],
   [parseFeedbackMessage('/unlock@SinkFeedbackBot', '#правка'), { kind: 'unlock' }],
+  [parseFeedbackMessage('/done 37 38', '#правка'), { kind: 'done', issueNumbers: [37, 38] }],
+  [parseFeedbackMessage('/done #37,38', '#правка'), { kind: 'done', issueNumbers: [37, 38] }],
+  [parseFeedbackMessage('/done', '#правка'), { kind: 'ignore' }],
   [parseFeedbackMessage('просто текст', '#правка'), { kind: 'ignore' }],
   [parseFeedbackMessage('#правка', '#правка'), { kind: 'ignore' }],
 ]
@@ -867,6 +873,73 @@ console.log('report:ok')
 })().catch((err) => { console.error(err); process.exit(1) })
 `)
   assert.match(out, /report:ok/)
+}
+
+// --- /done closes queue issues; last-merge body + status line ---
+{
+  const out = runTs(`
+;(async () => {
+process.env.TELEGRAM_FEEDBACK_BOT_TOKEN = 'tok'
+process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '*'
+process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
+process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
+process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
+delete process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2
+delete process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2
+
+const { getFeedbackConfig } = await import('./server/feedback/config.ts')
+const { handleTelegramFeedbackUpdate } = await import('./server/feedback/handler.ts')
+const { buildLastMergeBody, parseLastMergeBody } = await import('./server/feedback/githubQueue.ts')
+
+const body = buildLastMergeBody({
+  prNumber: 16,
+  prUrl: 'https://github.com/jdemchenko/sink/pull/16',
+  mergeSha: 'bd3631695d5f8ce52744cd690983e19eaf387cc3',
+  mergedAt: '2026-12-07T15:21:31Z',
+})
+const parsed = parseLastMergeBody(body)
+if (parsed.prNumber !== 16 || !parsed.prUrl.includes('/16') || !parsed.mergeSha.startsWith('bd36316')) process.exit(90)
+
+const calls = []
+const fetchImpl = async (url, init = {}) => {
+  calls.push({ url: String(url), method: init.method || 'GET', body: init.body })
+  const u = String(url)
+  const method = init.method || 'GET'
+  if (u.includes('/issues/37/comments') && method === 'POST') {
+    return new Response(JSON.stringify({ id: 1 }), { status: 201 })
+  }
+  if (u.includes('/issues/37') && method === 'PATCH') {
+    return new Response(JSON.stringify({ number: 37, state: 'closed' }), { status: 200 })
+  }
+  if (u.includes('api.telegram.org')) {
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }
+  return new Response('nope', { status: 404 })
+}
+const cfg = getFeedbackConfig()
+const done = await handleTelegramFeedbackUpdate(cfg, {
+  message: {
+    message_id: 9,
+    message_thread_id: 2,
+    text: '/done 37',
+    chat: { id: -1005674518406 },
+    from: { id: 7 },
+  },
+}, fetchImpl)
+if (!done.body.done || !done.body.closed?.includes(37)) {
+  console.error(done, calls.slice(-6))
+  process.exit(91)
+}
+const commented = calls.some((c) => c.url.includes('/issues/37/comments') && c.method === 'POST')
+const closed = calls.some((c) => c.url.includes('/issues/37') && c.method === 'PATCH' && String(c.body || '').includes('"state":"closed"'))
+if (!commented || !closed) {
+  console.error('missing comment/close', calls)
+  process.exit(92)
+}
+console.log('done:ok')
+})().catch((err) => { console.error(err); process.exit(1) })
+`)
+  assert.match(out, /done:ok/)
 }
 
 console.log('all feedback bridge tests passed')

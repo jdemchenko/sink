@@ -101,6 +101,7 @@ process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-1005674518406'
 process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '7'
 process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
 process.env.TELEGRAM_FEEDBACK_THREAD_ID = '2'
+process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
 process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
 process.env.FEEDBACK_CURSOR_AUTOMATION_URL = 'https://example.test/hook'
 process.env.FEEDBACK_CURSOR_AUTOMATION_AUTH = 'Bearer test-key'
@@ -110,7 +111,9 @@ const { handleTelegramFeedbackUpdate, verifyWebhookSecret } = await import('./se
 
 if (!verifyWebhookSecret('abc', 'abc')) process.exit(10)
 if (verifyWebhookSecret('nope', 'abc')) process.exit(11)
-if (!verifyWebhookSecret(null, null)) process.exit(12)
+if (verifyWebhookSecret(null, null)) process.exit(12)
+if (verifyWebhookSecret('x', null)) process.exit(13)
+if (verifyWebhookSecret(null, 'x')) process.exit(14)
 
 const calls = []
 const fetchImpl = async (url, init = {}) => {
@@ -261,6 +264,7 @@ process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-1005674518406'
 process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '*'
 process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
 process.env.TELEGRAM_FEEDBACK_THREAD_ID = '2'
+process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
 process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
 process.env.FEEDBACK_CURSOR_AUTOMATION_URL = 'https://example.test/hook'
 delete process.env.FEEDBACK_CLOUD_AGENT_API_KEY
@@ -364,6 +368,83 @@ console.log('health:ok')
 })().catch((err) => { console.error(err); process.exit(1) })
 `)
   assert.match(out, /health:ok/)
+}
+
+// --- security: webhook secret required; rate limit ignores spoofed XFF ---
+{
+  const out = runTs(`
+;(async () => {
+process.env.TELEGRAM_FEEDBACK_BOT_TOKEN = 'tok'
+process.env.TELEGRAM_FEEDBACK_CHAT_ID = '-100'
+process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '*'
+process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
+process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
+delete process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET
+
+const { getFeedbackConfig } = await import('./server/feedback/config.ts')
+const { createApp } = await import('./server/app.ts')
+const { clientKey } = await import('./server/rateLimit.ts')
+
+const cfg = getFeedbackConfig()
+if (cfg.enabled) process.exit(50)
+
+const spoof = clientKey({
+  ip: '10.0.0.5',
+  headers: { 'x-forwarded-for': '1.2.3.4, 10.0.0.5' },
+})
+if (spoof !== '10.0.0.5') {
+  console.error('clientKey trusted XFF', spoof)
+  process.exit(51)
+}
+
+const app = createApp()
+const server = app.listen(0)
+await new Promise((r) => server.once('listening', r))
+const { port } = server.address()
+
+const noSecret = await fetch('http://127.0.0.1:' + port + '/api/telegram/feedback', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ message: { message_id: 1, text: '/status', chat: { id: -100 }, from: { id: 7 } } }),
+})
+if (noSecret.status !== 503) {
+  console.error('expected 503 without webhook secret', noSecret.status, await noSecret.text())
+  process.exit(52)
+}
+
+process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
+const badHeader = await fetch('http://127.0.0.1:' + port + '/api/telegram/feedback', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Telegram-Bot-Api-Secret-Token': 'wrong',
+  },
+  body: JSON.stringify({}),
+})
+if (badHeader.status !== 401) {
+  console.error('expected 401', badHeader.status, await badHeader.text())
+  process.exit(53)
+}
+
+const okAuthEmpty = await fetch('http://127.0.0.1:' + port + '/api/telegram/feedback', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Telegram-Bot-Api-Secret-Token': 'whsec',
+  },
+  body: JSON.stringify({}),
+})
+const okJson = await okAuthEmpty.json()
+if (okAuthEmpty.status !== 200 || !okJson.ignored) {
+  console.error('expected ignored update', okAuthEmpty.status, okJson)
+  process.exit(54)
+}
+
+await new Promise((r) => server.close(r))
+console.log('security:ok')
+})().catch((err) => { console.error(err); process.exit(1) })
+`)
+  assert.match(out, /security:ok/)
 }
 
 console.log('all feedback bridge tests passed')

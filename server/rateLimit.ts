@@ -15,12 +15,14 @@ export function allowRequest(key: string, limit: number, windowMs: number): bool
   return true
 }
 
-export function clientKey(req: { ip?: string; headers: Record<string, unknown> }): string {
-  const forwarded = req.headers['x-forwarded-for']
-  if (typeof forwarded === 'string' && forwarded.trim()) {
-    return forwarded.split(',')[0]!.trim()
-  }
-  return req.ip || 'unknown'
+/**
+ * Client identity for rate limits. Uses Express `req.ip` only (honors
+ * `trust proxy` set by the platform). Never reads raw `X-Forwarded-For`
+ * from the request — that header is client-spoofable.
+ */
+export function clientKey(req: { ip?: string }): string {
+  const ip = typeof req.ip === 'string' ? req.ip.trim() : ''
+  return ip || 'unknown'
 }
 
 /** Periodic cleanup so the map does not grow forever in long-lived processes. */

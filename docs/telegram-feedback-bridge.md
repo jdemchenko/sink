@@ -21,7 +21,7 @@ Header when `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` is set:
 | `TELEGRAM_FEEDBACK_CHAT_ID` | whitelist group |
 | `TELEGRAM_FEEDBACK_ALLOWED_USER_IDS` | `#правка` / `/status` — comma ids, or `*` = any non-bot member of the allowed chat/topic |
 | `TELEGRAM_FEEDBACK_ADMIN_USER_IDS` | `/go` `/revert` only (required when allowed is `*`) |
-| `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` | webhook auth |
+| `TELEGRAM_FEEDBACK_WEBHOOK_SECRET` | **required** webhook auth (`X-Telegram-Bot-Api-Secret-Token`); missing → POST 503 |
 | `FEEDBACK_GITHUB_TOKEN` | create/list issues |
 | `FEEDBACK_CURSOR_AUTOMATION_URL` | `/go` primary |
 | `FEEDBACK_CURSOR_AUTOMATION_AUTH` | Automation `Authorization` |

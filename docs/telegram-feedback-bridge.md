@@ -42,3 +42,4 @@ Works on current Cursor Apps host (`/api/*` → Express). Netlify PR #13 is opti
 ## Agent prompt
 
 Paste `docs/telegram-feedback-agent-prompt.md` into the Cursor Automation prompt field.
+

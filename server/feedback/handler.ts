@@ -44,20 +44,31 @@ async function reply(
     messageThreadId?: number | string | null
   },
   fetchImpl: FetchLike = fetch,
-): Promise<void> {
-  if (!cfg.botToken) return
-  await telegramSendMessage(
-    cfg.botToken,
-    {
-      chatId,
-      text,
-      replyToMessageId: opts.replyTo,
-      messageThreadId: opts.messageThreadId,
-    },
-    fetchImpl,
-  ).catch(() => {
+): Promise<{ ok: boolean; status?: number; error?: string }> {
+  if (!cfg.botToken) return { ok: false, error: 'no-bot-token' }
+  try {
+    const sent = await telegramSendMessage(
+      cfg.botToken,
+      {
+        chatId,
+        text,
+        replyToMessageId: opts.replyTo,
+        messageThreadId: opts.messageThreadId,
+      },
+      fetchImpl,
+    )
+    if (!sent.ok) {
+      console.error('[feedback] sendMessage failed', { status: sent.status })
+      return { ok: false, status: sent.status, error: 'sendMessage' }
+    }
+    return { ok: true, status: sent.status }
+  } catch (err) {
+    console.error('[feedback] sendMessage threw', {
+      error: err instanceof Error ? err.message : 'unknown',
+    })
     /* best-effort ACK; webhook should still 200 to Telegram */
-  })
+    return { ok: false, error: 'sendMessage-threw' }
+  }
 }
 
 /** Process one Telegram update. No LLM. Safe when secrets missing (503). */
@@ -123,15 +134,47 @@ export async function handleTelegramFeedbackUpdate(
         },
         fetchImpl,
       )
-      await reply(cfg, chatId, `принято (#${item.number})`, threadOpts, fetchImpl)
+      const ack = await reply(
+        cfg,
+        chatId,
+        `принято (#${item.number})`,
+        threadOpts,
+        fetchImpl,
+      )
       return {
         status: 200,
-        body: { ok: true, queued: true, issue: item.number, url: item.htmlUrl },
+        body: {
+          ok: true,
+          queued: true,
+          issue: item.number,
+          url: item.htmlUrl,
+          ackOk: ack.ok,
+          ...(ack.ok
+            ? {}
+            : { ackError: ack.error, ackStatus: ack.status ?? null }),
+        },
       }
     } catch (err) {
       const error = err instanceof Error ? err.message : 'queue error'
-      await reply(cfg, chatId, `ошибка очереди: ${error}`, threadOpts, fetchImpl)
-      return { status: 200, body: { ok: false, error } }
+      console.error('[feedback] enqueue failed', { error })
+      const ack = await reply(
+        cfg,
+        chatId,
+        `ошибка очереди: ${error}`,
+        threadOpts,
+        fetchImpl,
+      )
+      return {
+        status: 200,
+        body: {
+          ok: false,
+          error,
+          ackOk: ack.ok,
+          ...(ack.ok
+            ? {}
+            : { ackError: ack.error, ackStatus: ack.status ?? null }),
+        },
+      }
     }
   }
 

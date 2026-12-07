@@ -26,7 +26,7 @@ function runTs(code) {
 // --- parse ---
 {
   const out = runTs(`
-import { parseFeedbackMessage, isAllowedUser, isAllowedChat, isAllowedThread } from './server/feedback/parse.ts'
+import { parseFeedbackMessage, isAllowedUser, isAllowedChat, isAllowedThread, idHint } from './server/feedback/parse.ts'
 const cases = [
   [parseFeedbackMessage('#правка починить seek', '#правка'), { kind: 'enqueue', text: 'починить seek' }],
   [parseFeedbackMessage('#Правка: кнопка', '#правка'), { kind: 'enqueue', text: 'кнопка' }],
@@ -49,12 +49,17 @@ if (!isAllowedUser(999, new Set(['*']))) process.exit(3)
 if (isAllowedUser(1, new Set(['2']))) process.exit(3)
 if (!isAllowedChat(-1001, '-1001')) process.exit(4)
 if (isAllowedChat(-1002, '-1001')) process.exit(5)
+if (!isAllowedChat(-1005674518406, ' "-1005674518406" ')) process.exit(4)
+if (!isAllowedChat(-1005674518406, -1005674518406)) process.exit(4)
 if (!isAllowedThread(2, null)) process.exit(6)
 if (!isAllowedThread(undefined, null)) process.exit(7)
 if (!isAllowedThread(2, '2')) process.exit(8)
+if (!isAllowedThread(2, '"2"')) process.exit(8)
 if (isAllowedThread(3, '2')) process.exit(9)
 if (isAllowedThread(undefined, '2')) process.exit(10)
 if (isAllowedThread(null, '2')) process.exit(11)
+const hint = idHint('-1005674518406')
+if (!hint.configured || !hint.looksLikeGroup || hint.suffix !== '8406') process.exit(12)
 console.log('parse:ok')
 `)
   assert.match(out, /parse:ok/)

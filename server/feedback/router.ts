@@ -5,6 +5,7 @@ import {
   verifyWebhookSecret,
   type TelegramUpdate,
 } from './handler.ts'
+import { idHint } from './parse.ts'
 import { allowRequest, clientKey } from '../rateLimit.ts'
 
 function feedbackRateKey(req: Request, update: TelegramUpdate): string {
@@ -27,6 +28,12 @@ export function mountFeedbackRoutes(app: Express): void {
       prefix: cfg.feedbackPrefix,
       queueLabel: cfg.queueLabel,
       threadFilter: cfg.threadId,
+      threadHint: idHint(cfg.threadId),
+      chatHint: idHint(cfg.chatId),
+      allowedAnyMember: cfg.allowedUserIds.has('*'),
+      adminConfigured: cfg.adminUserIds.size > 0,
+      botTokenConfigured: Boolean(cfg.botToken),
+      githubTokenConfigured: Boolean(cfg.githubToken),
       webhookSecretConfigured: Boolean(cfg.webhookSecret),
     })
   })

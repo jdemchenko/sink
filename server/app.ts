@@ -168,7 +168,7 @@ export function createApp() {
 
   app.post('/api/import/validate', async (req, res) => {
     const key = `validate:${clientKey(req)}`
-    if (!allowRequest(key, 60, 60_000)) {
+    if (!allowRequest(key, 20, 60_000)) {
       res.status(429).json({ ok: false, error: 'Слишком много запросов. Подожди минуту.' })
       return
     }
@@ -187,7 +187,7 @@ export function createApp() {
   app.post('/api/import/url', async (req, res) => {
     const key = `import:${clientKey(req)}`
     // Public import is intentional (guest OK) but must not be unbounded.
-    if (!allowRequest(key, 12, 60_000)) {
+    if (!allowRequest(key, 6, 60_000)) {
       res.status(429).json({
         ok: false,
         error: 'Слишком много импортов. Подожди минуту и попробуй снова.',
@@ -260,7 +260,7 @@ export function createApp() {
   app.get('/api/lyrics', async (req, res) => {
     const refresh = req.query.refresh === '1' || req.query.refresh === 'true'
     const key = refresh ? `lyrics-refresh:${clientKey(req)}` : `lyrics:${clientKey(req)}`
-    const limit = refresh ? 12 : 60
+    const limit = refresh ? 8 : 30
     if (!allowRequest(key, limit, 60_000)) {
       res.status(429).json({ ok: false, error: 'Слишком много запросов к словам. Подожди минуту.' })
       return

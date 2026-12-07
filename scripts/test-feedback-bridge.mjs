@@ -476,6 +476,53 @@ if (!wake || String(wake.body) !== JSON.stringify({ body: '/go queue=30 lock=#99
 const inboxAck = [...inboxCalls].reverse().find((c) => String(c.body || '').includes('передано в чат проекта'))
 if (!inboxAck) process.exit(50)
 
+// Inbox wake 403 must close the lock (no hanging sink-feedback-lock).
+const failCalls = []
+const failFetch = async (url, init = {}) => {
+  failCalls.push({ url: String(url), method: init.method || 'GET', body: init.body })
+  const u = String(url)
+  const method = init.method || 'GET'
+  if (u.includes('/labels/')) {
+    return new Response(JSON.stringify({ name: 'sink-feedback' }), { status: 200 })
+  }
+  if (u.includes('/issues') && method === 'GET') {
+    return new Response(JSON.stringify([
+      { number: 30, title: 'feedback: real', body: 'x', html_url: 'https://gh/30', state: 'open' },
+    ]), { status: 200 })
+  }
+  if (u.includes('/issues') && method === 'POST' && !u.includes('/comments')) {
+    return new Response(JSON.stringify({ number: 101, title: 'sink-feedback-lock', body: 'x', html_url: 'https://gh/101', state: 'open' }), { status: 201 })
+  }
+  if (u.includes('/issues/32/comments') && method === 'POST') {
+    return new Response(JSON.stringify({ message: 'Resource not accessible by personal access token' }), { status: 403 })
+  }
+  if (u.includes('/issues/101') && method === 'PATCH') {
+    return new Response(JSON.stringify({ number: 101, state: 'closed' }), { status: 200 })
+  }
+  if (u.includes('api.telegram.org')) {
+    return new Response(JSON.stringify({ ok: true }), { status: 200 })
+  }
+  return new Response('nope', { status: 404 })
+}
+const failGo = await handleTelegramFeedbackUpdate(inboxCfg, {
+  message: {
+    message_id: 41,
+    message_thread_id: 2,
+    text: '/go',
+    chat: { id: -1005674518406 },
+    from: { id: 7 },
+  },
+}, failFetch)
+if (failGo.body.ok || !String(failGo.body.error || '').includes('403')) {
+  console.error('expected launch 403', failGo)
+  process.exit(51)
+}
+const closedLock = failCalls.find((c) => String(c.url).includes('/issues/101') && c.method === 'PATCH')
+if (!closedLock || !String(closedLock.body || '').includes('"state":"closed"')) {
+  console.error('lock not closed after failed wake', failCalls.slice(-8))
+  process.exit(52)
+}
+
 console.log('allow-star:ok')
 })().catch((err) => { console.error(err); process.exit(1) })
 `)

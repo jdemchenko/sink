@@ -13,6 +13,8 @@ export type FeedbackConfig = {
   queueLabel: string
   lockIssueTitle: string
   lastMergeIssueTitle: string
+  /** Sticky Telegram status message_id lives in this meta-issue body. */
+  statusIssueTitle: string
   /** How /go and /revert wake work. Default: inbox (Project coordinator). */
   launchTarget: FeedbackLaunchTarget
   /** Draft PR number used as wake inbox (jdemchenko/sink#32). */
@@ -122,6 +124,8 @@ export function getFeedbackConfig(): FeedbackConfig {
     lockIssueTitle: readEnv('FEEDBACK_LOCK_ISSUE_TITLE') || 'sink-feedback-lock',
     lastMergeIssueTitle:
       readEnv('FEEDBACK_LAST_MERGE_ISSUE_TITLE') || 'sink-feedback-last-merge',
+    statusIssueTitle:
+      readEnv('FEEDBACK_STATUS_ISSUE_TITLE') || 'sink-feedback-status',
     launchTarget: parseLaunchTarget(readEnv('FEEDBACK_LAUNCH_TARGET')),
     inboxPrNumber,
     automationUrl,

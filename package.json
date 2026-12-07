@@ -11,6 +11,7 @@
     "start": "NODE_ENV=production tsx server/index.ts",
     "lint": "oxlint",
     "test:feedback": "node scripts/test-feedback-bridge.mjs",
+    "report:feedback": "tsx scripts/publish-feedback-report.ts",
     "test:parse-url": "node scripts/test-parse-url.mjs",
     "preview": "vite preview"
   },

@@ -1,0 +1,52 @@
+# Coordinator/workers comment `/report …` on draft inbox PR #32.
+# This workflow turns that into a sticky Telegram status message in topic 2
+# (editMessageText when possible; otherwise sendMessage + store message_id).
+name: feedback-edit-report
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  publish:
+    if: >
+      github.event.issue.number == 32 &&
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, '/report') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Publish sticky Telegram report
+        env:
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          # Prefer dedicated feedback bot; script falls back to TELEGRAM_BOT_TOKEN.
+          TELEGRAM_FEEDBACK_BOT_TOKEN: ${{ secrets.TELEGRAM_FEEDBACK_BOT_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          # Prefer bridge PAT; script falls back to Actions GITHUB_TOKEN.
+          FEEDBACK_GITHUB_TOKEN: ${{ secrets.FEEDBACK_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FEEDBACK_GITHUB_REPO: ${{ github.repository }}
+        run: |
+          if [ -z "${TELEGRAM_FEEDBACK_BOT_TOKEN:-}" ] && [ -z "${TELEGRAM_BOT_TOKEN:-}" ]; then
+            echo "Missing TELEGRAM_FEEDBACK_BOT_TOKEN (or TELEGRAM_BOT_TOKEN) repo secret."
+            echo "Add it in GitHub → Settings → Secrets and variables → Actions — do not paste the value in chat."
+            exit 1
+          fi
+          npx tsx scripts/publish-feedback-report.ts --comment "$COMMENT_BODY"

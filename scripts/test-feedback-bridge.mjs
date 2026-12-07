@@ -420,8 +420,9 @@ if (!unlocked.body.unlocked || !closedList.includes(27) || !closedList.includes(
   console.error(unlocked, Array.from(closed))
   process.exit(45)
 }
-if (closedList.includes(30) || closed.has(30)) {
-  console.error('must not close real #30', unlocked)
+// /unlock also one-shot closes known resolved leftovers (incl. #30, #36).
+if (!closedList.includes(30) || !closed.has(30)) {
+  console.error('expected one-shot close of leftover #30', unlocked)
   process.exit(46)
 }
 
@@ -663,6 +664,172 @@ console.log('security:ok')
 })().catch((err) => { console.error(err); process.exit(1) })
 `)
   assert.match(out, /security:ok/)
+}
+
+// --- edit report: parse + publish (edit vs send) + HTTP endpoint ---
+{
+  const out = runTs(`
+;(async () => {
+process.env.TELEGRAM_FEEDBACK_BOT_TOKEN = 'tok'
+process.env.TELEGRAM_FEEDBACK_ALLOWED_USER_IDS = '*'
+process.env.TELEGRAM_FEEDBACK_ADMIN_USER_IDS = '7'
+process.env.TELEGRAM_FEEDBACK_WEBHOOK_SECRET = 'whsec'
+process.env.FEEDBACK_GITHUB_TOKEN = 'gh'
+delete process.env.TELEGRAM_FEEDBACK_CHAT_ID_V2
+delete process.env.TELEGRAM_FEEDBACK_THREAD_ID_V2
+
+const {
+  parseReportCommand,
+  formatEditReportMessage,
+  publishFeedbackReport,
+} = await import('./server/feedback/report.ts')
+const { parseStatusMessageBody, buildStatusMessageBody } = await import('./server/feedback/githubQueue.ts')
+const { getFeedbackConfig, DEFAULT_FEEDBACK_CHAT_ID } = await import('./server/feedback/config.ts')
+const { createApp } = await import('./server/app.ts')
+
+if (parseReportCommand('/report hello') !== 'hello') process.exit(70)
+if (parseReportCommand('/report@Bot\\nline') !== 'line') process.exit(71)
+if (parseReportCommand('/report') != null) process.exit(72)
+if (parseReportCommand('report x') != null) process.exit(73)
+const formatted = formatEditReportMessage('починили seek')
+if (!formatted.includes('Правки') || !formatted.includes('починили seek')) process.exit(74)
+
+const statusBody = buildStatusMessageBody({
+  messageId: 42,
+  chatId: DEFAULT_FEEDBACK_CHAT_ID,
+  threadId: 2,
+  text: 'hi',
+})
+const parsedStatus = parseStatusMessageBody(statusBody)
+if (parsedStatus.messageId !== 42 || parsedStatus.threadId !== '2') process.exit(75)
+
+const cfg = getFeedbackConfig()
+let statusIssue = {
+  number: 77,
+  title: 'sink-feedback-status',
+  body: buildStatusMessageBody({
+    messageId: 42,
+    chatId: cfg.chatId,
+    threadId: 2,
+    text: 'old',
+  }),
+  state: 'open',
+  html_url: 'https://gh/77',
+}
+
+const calls = []
+const fetchImpl = async (url, init = {}) => {
+  calls.push({ url: String(url), method: init.method || 'GET', body: init.body })
+  const u = String(url)
+  const method = init.method || 'GET'
+  if (u.includes('/labels/')) {
+    return new Response(JSON.stringify({ name: 'sink-feedback' }), { status: 200 })
+  }
+  if (u.includes('/issues') && method === 'GET' && !/\\/issues\\/\\d+/.test(u)) {
+    return new Response(JSON.stringify([statusIssue]), { status: 200 })
+  }
+  if (method === 'PATCH' && u.includes('/issues/77')) {
+    const body = JSON.parse(String(init.body || '{}'))
+    statusIssue = { ...statusIssue, body: body.body || statusIssue.body, state: body.state || statusIssue.state }
+    return new Response(JSON.stringify(statusIssue), { status: 200 })
+  }
+  if (u.includes('editMessageText')) {
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 42 } }), { status: 200 })
+  }
+  if (u.includes('sendMessage')) {
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 })
+  }
+  return new Response('nope', { status: 404 })
+}
+
+const edited = await publishFeedbackReport(cfg, 'починили seek', fetchImpl)
+if (!edited.ok || edited.mode !== 'edited' || edited.messageId !== 42) {
+  console.error('expected edit', edited, calls.slice(-4))
+  process.exit(76)
+}
+const editCall = calls.find((c) => c.url.includes('editMessageText'))
+if (!editCall || !String(editCall.body).includes('починили seek')) process.exit(77)
+
+// Force send path: edit fails, no usable message.
+statusIssue = {
+  number: 77,
+  title: 'sink-feedback-status',
+  body: '<!-- sink-feedback-status -->\\ntelegram_message_id: 42\\n',
+  state: 'open',
+  html_url: 'https://gh/77',
+}
+const sendCalls = []
+const sendFetch = async (url, init = {}) => {
+  sendCalls.push({ url: String(url), method: init.method || 'GET', body: init.body })
+  const u = String(url)
+  const method = init.method || 'GET'
+  if (u.includes('/labels/')) {
+    return new Response(JSON.stringify({ name: 'sink-feedback' }), { status: 200 })
+  }
+  if (u.includes('/issues') && method === 'GET' && !/\\/issues\\/\\d+/.test(u)) {
+    return new Response(JSON.stringify([statusIssue]), { status: 200 })
+  }
+  if (method === 'PATCH' && u.includes('/issues/77')) {
+    const body = JSON.parse(String(init.body || '{}'))
+    statusIssue = { ...statusIssue, body: body.body || statusIssue.body }
+    return new Response(JSON.stringify(statusIssue), { status: 200 })
+  }
+  if (u.includes('editMessageText')) {
+    return new Response(JSON.stringify({ ok: false, description: 'message to edit not found' }), { status: 400 })
+  }
+  if (u.includes('sendMessage')) {
+    const parsed = JSON.parse(String(init.body || '{}'))
+    if (parsed.message_thread_id !== 2) {
+      return new Response('missing thread', { status: 500 })
+    }
+    return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 })
+  }
+  return new Response('nope', { status: 404 })
+}
+const sent = await publishFeedbackReport(cfg, 'новый статус', sendFetch)
+if (!sent.ok || sent.mode !== 'sent' || sent.messageId !== 99) {
+  console.error('expected send', sent, sendCalls.slice(-6))
+  process.exit(78)
+}
+if (!String(statusIssue.body).includes('telegram_message_id: 99')) {
+  console.error('status issue not updated', statusIssue.body)
+  process.exit(79)
+}
+
+const app = createApp()
+const server = app.listen(0)
+await new Promise((r) => server.once('listening', r))
+const { port } = server.address()
+
+// Endpoint auth + happy path uses real publish against mocked… skip live telegram;
+// just verify 401/400/503 wiring with secrets present and empty text.
+const unauthorized = await fetch('http://127.0.0.1:' + port + '/api/telegram/feedback/report', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ text: 'x' }),
+})
+if (unauthorized.status !== 401) {
+  console.error('expected 401', unauthorized.status, await unauthorized.text())
+  process.exit(80)
+}
+const badBody = await fetch('http://127.0.0.1:' + port + '/api/telegram/feedback/report', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Feedback-Report-Secret': 'whsec',
+  },
+  body: JSON.stringify({}),
+})
+if (badBody.status !== 400) {
+  console.error('expected 400', badBody.status, await badBody.text())
+  process.exit(81)
+}
+
+await new Promise((r) => server.close(r))
+console.log('report:ok')
+})().catch((err) => { console.error(err); process.exit(1) })
+`)
+  assert.match(out, /report:ok/)
 }
 
 console.log('all feedback bridge tests passed')

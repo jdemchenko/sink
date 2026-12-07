@@ -157,7 +157,12 @@ export async function listOpenQueue(
   }>
   return data
     .filter((i) => !i.pull_request)
-    .filter((i) => i.title !== cfg.lockIssueTitle && i.title !== cfg.lastMergeIssueTitle)
+    .filter(
+      (i) =>
+        i.title !== cfg.lockIssueTitle &&
+        i.title !== cfg.lastMergeIssueTitle &&
+        i.title !== cfg.statusIssueTitle,
+    )
     .map((i) => ({
       number: i.number,
       title: i.title,
@@ -389,4 +394,115 @@ export async function readLastMerge(
   const issue = await findIssueByTitle(cfg, cfg.lastMergeIssueTitle, fetchImpl)
   if (!issue || !issue.body.trim()) return null
   return parseLastMergeBody(issue.body)
+}
+
+export type StatusMessageRecord = {
+  messageId: number | null
+  chatId: string | null
+  threadId: string | null
+  updatedAt: string | null
+  raw: string
+  issueNumber: number | null
+}
+
+export function parseStatusMessageBody(body: string): StatusMessageRecord {
+  const get = (key: string): string | null => {
+    const m = body.match(new RegExp(`^${key}:\\s*(.*)$`, 'm'))
+    const v = m?.[1]?.trim()
+    return v ? v : null
+  }
+  const idRaw = get('telegram_message_id')
+  const messageId = idRaw && /^\d+$/.test(idRaw) ? Number(idRaw) : null
+  return {
+    messageId,
+    chatId: get('telegram_chat_id'),
+    threadId: get('telegram_message_thread_id'),
+    updatedAt: get('updated_at'),
+    raw: body,
+    issueNumber: null,
+  }
+}
+
+export function buildStatusMessageBody(input: {
+  messageId: number | string
+  chatId: number | string
+  threadId?: number | string | null
+  text?: string | null
+}): string {
+  const thread =
+    input.threadId != null && input.threadId !== ''
+      ? String(input.threadId)
+      : ''
+  const clipped = String(input.text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240)
+  return [
+    '<!-- sink-feedback-status -->',
+    `telegram_message_id: ${input.messageId}`,
+    `telegram_chat_id: ${input.chatId}`,
+    `telegram_message_thread_id: ${thread}`,
+    `updated_at: ${new Date().toISOString()}`,
+    clipped ? `last_text: ${clipped}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+export async function readStatusMessage(
+  cfg: FeedbackConfig,
+  fetchImpl: FetchLike = fetch,
+): Promise<StatusMessageRecord | null> {
+  const issue = await findIssueByTitle(cfg, cfg.statusIssueTitle, fetchImpl)
+  if (!issue || !issue.body.trim()) return null
+  const parsed = parseStatusMessageBody(issue.body)
+  return { ...parsed, issueNumber: issue.number }
+}
+
+export async function writeStatusMessage(
+  cfg: FeedbackConfig,
+  input: {
+    messageId: number | string
+    chatId: number | string
+    threadId?: number | string | null
+    text?: string | null
+  },
+  fetchImpl: FetchLike = fetch,
+): Promise<{ ok: true; issueNumber: number } | { ok: false; error: string }> {
+  if (!cfg.githubToken) {
+    return { ok: false, error: 'FEEDBACK_GITHUB_TOKEN missing' }
+  }
+  const body = buildStatusMessageBody(input)
+  const existing = await findIssueByTitle(cfg, cfg.statusIssueTitle, fetchImpl)
+  if (existing) {
+    const res = await fetchImpl(`${apiBase(cfg.githubRepo)}/issues/${existing.number}`, {
+      method: 'PATCH',
+      headers: { ...headers(cfg.githubToken), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        state: 'open',
+        title: cfg.statusIssueTitle,
+        body,
+      }),
+    })
+    if (!res.ok) {
+      return { ok: false, error: `update status issue HTTP ${res.status}` }
+    }
+    return { ok: true, issueNumber: existing.number }
+  }
+  await ensureLabel(cfg, fetchImpl)
+  const res = await fetchImpl(`${apiBase(cfg.githubRepo)}/issues`, {
+    method: 'POST',
+    headers: { ...headers(cfg.githubToken), 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: cfg.statusIssueTitle,
+      body,
+      labels: [cfg.queueLabel],
+    }),
+  })
+  if (!res.ok) {
+    return { ok: false, error: `create status issue HTTP ${res.status}` }
+  }
+  const created = (await res.json().catch(() => ({}))) as { number?: number }
+  if (!created.number) return { ok: false, error: 'create status missing number' }
+  return { ok: true, issueNumber: created.number }
 }

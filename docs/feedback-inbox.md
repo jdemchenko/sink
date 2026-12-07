@@ -9,3 +9,42 @@ On Telegram `/go`, the Sink feedback bridge posts a PR comment:
 ```
 
 Do **not** merge this PR. The coordinator watches comments and launches workers.
+
+## Edit reports → Telegram topic
+
+After fixes land, the Project coordinator (or a worker with repo write) posts a PR comment:
+
+```
+/report
+Починили sticky pause на Lock Screen — больше не оживает сам.
+Now Playing переживает блокировку экрана.
+```
+
+Single-line form also works:
+
+```
+/report починили seek; shuffle не ломается
+```
+
+GitHub Action `feedback-edit-report` picks that up (OWNER/MEMBER/COLLABORATOR only), then:
+
+1. Tries `editMessageText` on the sticky status message in forum topic `2`
+2. If that fails (or there is no stored `message_id`), sends a new message and stores its id on issue `sink-feedback-status`
+
+No bot token on the coordinator — the Action uses repo Actions secrets.
+
+Manual/script path (secrets already in env):
+
+```bash
+npm run report:feedback -- --text "починили seek"
+```
+
+Bridge path (same webhook secret as Telegram):
+
+```http
+POST /api/telegram/feedback/report
+X-Feedback-Report-Secret: <TELEGRAM_FEEDBACK_WEBHOOK_SECRET>
+Content-Type: application/json
+
+{"text":"починили seek"}
+```
